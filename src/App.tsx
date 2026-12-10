@@ -64,21 +64,11 @@ export function App() {
         setSelectedServiceIds([]);
       }
 
+      // BookingSection handles step transition + smooth scroll directly to bookingCardRef (-90px)
       setBookingNavSignal((prev) => ({
         nonce: prev.nonce + 1,
         mode,
       }));
-
-      // Allow any step/menu state transition to paint before computing scroll position
-      window.requestAnimationFrame(() => {
-        const el = document.getElementById('zakazivanje');
-        if (!el) return;
-        const elementTop = el.getBoundingClientRect().top + window.scrollY;
-        window.scrollTo({
-          top: Math.max(0, elementTop - 88),
-          behavior: 'smooth',
-        });
-      });
     },
     [bookingStep]
   );

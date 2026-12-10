@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
@@ -102,7 +102,27 @@ export function BookingSection({
   const [submittedBooking, setSubmittedBooking] =
     useState<BookingRequest | null>(null);
 
+  const bookingCardRef = useRef<HTMLDivElement | null>(null);
   const lastNavNonceRef = useRef(navSignal.nonce);
+
+  const scrollToBookingTop = useCallback(() => {
+    window.setTimeout(() => {
+      window.requestAnimationFrame(() => {
+        const card = bookingCardRef.current;
+        if (!card) return;
+        const y = card.getBoundingClientRect().top + window.scrollY - 90;
+        window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+      });
+    }, 60);
+  }, []);
+
+  const goToStep = useCallback(
+    (nextStep: 1 | 2 | 3 | 4) => {
+      setStep(nextStep);
+      scrollToBookingTop();
+    },
+    [scrollToBookingTop]
+  );
 
   useEffect(() => {
     onStepChange(step);
@@ -133,8 +153,10 @@ export function BookingSection({
         setFormError('');
         setStep(1);
       }
+
+      scrollToBookingTop();
     }
-  }, [navSignal, step]);
+  }, [navSignal, step, scrollToBookingTop]);
 
   const selectedServices = useMemo(
     () => SERVICES.filter((s) => selectedServiceIds.includes(s.id)),
@@ -326,9 +348,9 @@ export function BookingSection({
 
     onSubmitBooking(newBooking);
     setSubmittedBooking(newBooking);
-    setStep(4);
+    goToStep(4);
 
-    // Fire-and-forget background POST to Google Apps Script webhook (never blocks UI or Instagram/WhatsApp)
+    // Fire-and-forget background POST to Google Apps Script webhook (never blocks UI)
     void sendBookingToWebhook(newBooking);
   };
 
@@ -360,17 +382,7 @@ export function BookingSection({
     setImageError('');
     setFormError('');
     setSubmittedBooking(null);
-    setStep(1);
-
-    window.requestAnimationFrame(() => {
-      const el = document.getElementById('zakazivanje');
-      if (!el) return;
-      const elementTop = el.getBoundingClientRect().top + window.scrollY;
-      window.scrollTo({
-        top: Math.max(0, elementTop - 88),
-        behavior: 'smooth',
-      });
-    });
+    goToStep(1);
   };
 
   const progressPercent = ((step - 1) / (STEPS.length - 1)) * 100;
@@ -407,13 +419,14 @@ export function BookingSection({
         </motion.div>
 
         {/* Booking Shell Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 24 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.1 }}
-          transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
-          className="mt-10 overflow-hidden rounded-[30px] border border-[#C59B76]/32 bg-[#FAF7F2]/92 shadow-[0_28px_70px_rgba(31,29,27,0.09)] backdrop-blur-xl"
-        >
+        <div ref={bookingCardRef} className="mt-10 scroll-mt-24">
+          <motion.div
+            initial={{ opacity: 0, y: 24 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.1 }}
+            transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden rounded-[30px] border border-[#C59B76]/32 bg-[#FAF7F2]/92 shadow-[0_28px_70px_rgba(31,29,27,0.09)] backdrop-blur-xl"
+          >
           {/* Progress Header */}
           <div className="border-b border-[#C59B76]/20 bg-[#FFFDF9]/90 px-5 py-6 sm:px-8">
             <div className="relative">
@@ -442,7 +455,7 @@ export function BookingSection({
                         type="button"
                         disabled={!canJumpBack}
                         onClick={() => {
-                          if (canJumpBack) setStep(item.num);
+                          if (canJumpBack) goToStep(item.num);
                         }}
                         className={`flex h-8 w-8 items-center justify-center rounded-full border text-xs font-semibold transition-all ${
                           isCompleted
@@ -620,7 +633,7 @@ export function BookingSection({
                             whileHover={{ scale: 1.02 }}
                             whileTap={{ scale: 0.98 }}
                             type="button"
-                            onClick={() => setStep(2)}
+                            onClick={() => goToStep(2)}
                             className="inline-flex items-center justify-center gap-2 rounded-full bg-[#1F1D1B] px-6 py-3.5 text-xs font-medium uppercase tracking-[0.14em] text-[#FAF7F2] shadow-md transition-colors hover:bg-[#312C27] cursor-pointer"
                           >
                             <span>Izaberi datum</span>
@@ -829,7 +842,7 @@ export function BookingSection({
                   <div className="mt-6 flex items-center justify-between gap-3">
                     <button
                       type="button"
-                      onClick={() => setStep(1)}
+                      onClick={() => goToStep(1)}
                       className="inline-flex items-center gap-2 rounded-full border border-[#C59B76]/45 bg-[#FFFDF9] px-5 py-3 text-xs font-medium uppercase tracking-[0.14em] text-[#1F1D1B] transition-colors hover:bg-[#EFE6DD] cursor-pointer"
                     >
                       <ArrowLeft className="h-4 w-4" />
@@ -845,7 +858,7 @@ export function BookingSection({
                       }
                       type="button"
                       disabled={!selectedDate || !selectedTime}
-                      onClick={() => setStep(3)}
+                      onClick={() => goToStep(3)}
                       className="inline-flex items-center gap-2 rounded-full bg-[#1F1D1B] px-6 py-3.5 text-xs font-medium uppercase tracking-[0.14em] text-[#FAF7F2] shadow-md transition-all hover:bg-[#312C27] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <span>Nastavi na podatke</span>
@@ -1146,7 +1159,7 @@ export function BookingSection({
                     <div className="lg:col-span-12 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
                       <button
                         type="button"
-                        onClick={() => setStep(2)}
+                        onClick={() => goToStep(2)}
                         className="inline-flex items-center justify-center gap-2 rounded-full border border-[#C59B76]/45 bg-[#FFFDF9] px-5 py-3.5 text-xs font-medium uppercase tracking-[0.14em] text-[#1F1D1B] transition-colors hover:bg-[#EFE6DD] cursor-pointer"
                       >
                         <ArrowLeft className="h-4 w-4" />
@@ -1315,14 +1328,15 @@ export function BookingSection({
                       className="mt-6 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#8E6A49] underline underline-offset-4 transition-colors hover:text-[#1F1D1B] cursor-pointer"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      <span>Pošalji novi zahtjev</span>
+                      <span>Zakaži novi termin</span>
                     </button>
                   </div>
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
-        </motion.div>
+          </motion.div>
+        </div>
       </div>
     </section>
   );
