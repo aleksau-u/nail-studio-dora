@@ -11,8 +11,17 @@ import { Preloader } from './components/Preloader';
 import { ServicesSection } from './components/ServicesSection';
 import { StudioInfoSection } from './components/StudioInfoSection';
 import { SERVICES } from './data/salonData';
-import type { BookingRequest, BookingStatus } from './types/salon';
-import { loadBookings, saveBookings } from './utils/bookings';
+import type {
+  BookingRequest,
+  BookingStatus,
+  StudioSettings,
+} from './types/salon';
+import {
+  DEFAULT_STUDIO_SETTINGS,
+  fetchStudioConfig,
+  loadBookings,
+  saveBookings,
+} from './utils/bookings';
 
 export interface BookingNavSignal {
   nonce: number;
@@ -20,7 +29,10 @@ export interface BookingNavSignal {
 }
 
 export function App() {
-  const [showPreloader, setShowPreloader] = useState(true);
+  const isAdminHashOnLoad =
+    typeof window !== 'undefined' && window.location.hash === '#admin';
+
+  const [showPreloader, setShowPreloader] = useState(!isAdminHashOnLoad);
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
   const [bookingStep, setBookingStep] = useState<1 | 2 | 3 | 4>(1);
   const [bookingNavSignal, setBookingNavSignal] = useState<BookingNavSignal>({
@@ -30,13 +42,37 @@ export function App() {
   const [bookings, setBookings] = useState<BookingRequest[]>(() =>
     loadBookings()
   );
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [studioSettings, setStudioSettings] = useState<StudioSettings>(
+    DEFAULT_STUDIO_SETTINGS
+  );
+  const [adminOpen, setAdminOpen] = useState(isAdminHashOnLoad);
   const [calendarRefreshNonce, setCalendarRefreshNonce] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
     saveBookings(bookings);
   }, [bookings]);
+
+  useEffect(() => {
+    let active = true;
+    fetchStudioConfig().then((cfg) => {
+      if (active) setStudioSettings(cfg);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (window.location.hash === '#admin') {
+        setShowPreloader(false);
+        setAdminOpen(true);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const handlePreloaderComplete = useCallback(() => {
     setShowPreloader(false);
@@ -154,6 +190,7 @@ export function App() {
           selectedServiceIds={selectedServiceIds}
           navSignal={bookingNavSignal}
           calendarRefreshNonce={calendarRefreshNonce}
+          studioSettings={studioSettings}
           onStepChange={setBookingStep}
           onToggleService={handleToggleService}
           onClearServices={handleClearServices}
@@ -170,11 +207,18 @@ export function App() {
         onNavigate={scrollToSection}
       />
 
-      {/* Discreet Owner Requests Modal (PIN: 1234) */}
+      {/* Full Studio Panel Dashboard (BookingPulse style) */}
       <AdminModal
         open={adminOpen}
-        onClose={() => setAdminOpen(false)}
+        onClose={() => {
+          setAdminOpen(false);
+          if (window.location.hash === '#admin') {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+        }}
         bookings={bookings}
+        studioSettings={studioSettings}
+        onStudioSettingsUpdated={setStudioSettings}
         onUpdateStatus={handleUpdateBookingStatus}
         onDeleteBooking={handleDeleteBooking}
         onCalendarMutated={() => setCalendarRefreshNonce((n) => n + 1)}

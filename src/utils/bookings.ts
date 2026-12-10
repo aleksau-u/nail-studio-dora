@@ -1,5 +1,11 @@
-import type { BookingRequest, BookingStatus } from '../types/salon';
-import { SALON_CONFIG } from '../data/salonData';
+import type {
+  BookingRequest,
+  BookingStatus,
+  CalendarEventItem,
+  ClientProfile,
+  StudioSettings,
+} from '../types/salon';
+import { SALON_CONFIG, TIME_SLOTS } from '../data/salonData';
 
 const STORAGE_KEY = 'nail_studio_dora_bookings_v6';
 
@@ -67,6 +73,35 @@ export function toIsoDate(year: number, monthIndex: number, day: number): string
 export function getTodayIso(): string {
   const now = new Date();
   return toIsoDate(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+export interface CalendarGridCell {
+  iso: string;
+  day: number;
+  dayOfWeek: number; // 0=Sun ... 6=Sat
+}
+
+export function getCalendarGrid(
+  year: number,
+  monthIndex: number
+): (CalendarGridCell | null)[] {
+  const firstDay = new Date(year, monthIndex, 1);
+  const startOffset = (firstDay.getDay() + 6) % 7; // Monday = 0
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const cells: (CalendarGridCell | null)[] = [];
+
+  for (let i = 0; i < startOffset; i += 1) {
+    cells.push(null);
+  }
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const d = new Date(year, monthIndex, day);
+    cells.push({
+      iso: toIsoDate(year, monthIndex, day),
+      day,
+      dayOfWeek: d.getDay(),
+    });
+  }
+  return cells;
 }
 
 export function formatDateReadable(isoDate: string): string {
@@ -322,6 +357,7 @@ export interface RemoteBookingRecord {
   satnica: string;
   trajanjeMin?: number;
   napomena?: string;
+  source?: 'web' | 'manual';
   createdAt?: string;
 }
 
@@ -373,6 +409,7 @@ export async function fetchRemoteBookings(
         status: r.status || 'pending',
         createdAt: r.createdAt || new Date().toISOString(),
         fromServer: true,
+        source: r.source === 'manual' ? 'manual' : 'web',
       };
     });
   } catch {
@@ -414,15 +451,76 @@ export async function deleteRemoteBooking(
   }
 }
 
-export interface CalendarEventItem {
-  id: string;
-  title: string;
-  date: string; // YYYY-MM-DD
-  start: string; // HH:mm or ''
-  end: string; // HH:mm or ''
-  allDay: boolean;
-  description: string;
-  isSalonBooking: boolean;
+export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
+  workingDays: [1, 2, 3, 4, 5, 6],
+  timeSlots: [...TIME_SLOTS],
+};
+
+export function normalizePhoneForWhatsApp(raw: string): string {
+  let digits = String(raw || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('0') && digits.length >= 8 && digits.length <= 10) {
+    digits = `387${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+export async function fetchStudioConfig(): Promise<StudioSettings> {
+  if (!SALON_CONFIG.webhookUrl) return DEFAULT_STUDIO_SETTINGS;
+  try {
+    const res = await fetch(`${SALON_CONFIG.webhookUrl}?action=config`, {
+      method: 'GET',
+    });
+    if (!res.ok) return DEFAULT_STUDIO_SETTINGS;
+    const data = (await res.json()) as {
+      status?: string;
+      workingDays?: number[];
+      timeSlots?: string[];
+    };
+    if (
+      data.status === 'ok' &&
+      Array.isArray(data.workingDays) &&
+      data.workingDays.length > 0 &&
+      Array.isArray(data.timeSlots) &&
+      data.timeSlots.length > 0
+    ) {
+      return {
+        workingDays: data.workingDays.map(Number),
+        timeSlots: data.timeSlots.map(String),
+      };
+    }
+    return DEFAULT_STUDIO_SETTINGS;
+  } catch {
+    return DEFAULT_STUDIO_SETTINGS;
+  }
+}
+
+export async function verifyRemotePin(
+  pin: string
+): Promise<{ ok: boolean; offlineFallback?: boolean }> {
+  const clean = pin.trim();
+  if (!clean) return { ok: false };
+  if (!SALON_CONFIG.webhookUrl) {
+    return { ok: clean === SALON_CONFIG.adminPin, offlineFallback: true };
+  }
+  try {
+    const res = await fetch(
+      `${SALON_CONFIG.webhookUrl}?action=verifyPin&pin=${encodeURIComponent(clean)}`,
+      { method: 'GET' }
+    );
+    if (!res.ok) {
+      return { ok: clean === SALON_CONFIG.adminPin, offlineFallback: true };
+    }
+    const data = (await res.json()) as { status?: string; valid?: boolean };
+    // Older script versions without action=verifyPin return { status: 'ok', service: ... } without `valid`
+    if (typeof data.valid === 'boolean') {
+      return { ok: data.valid };
+    }
+    return { ok: clean === SALON_CONFIG.adminPin, offlineFallback: true };
+  } catch {
+    return { ok: clean === SALON_CONFIG.adminPin, offlineFallback: true };
+  }
 }
 
 export async function fetchCalendarEvents(
@@ -457,6 +555,149 @@ export async function deleteCalendarEvent(
     return data.status === 'ok';
   } catch {
     return false;
+  }
+}
+
+export async function createManualBooking(params: {
+  pin: string;
+  name: string;
+  phone: string;
+  email?: string;
+  services: string;
+  priceKm: number;
+  durationMin: number;
+  date: string;
+  time: string;
+  note?: string;
+  sendEmail?: boolean;
+}): Promise<{ ok: boolean; message?: string }> {
+  if (!SALON_CONFIG.webhookUrl) return { ok: false };
+  try {
+    const qs = new URLSearchParams({
+      action: 'createBooking',
+      pin: params.pin,
+      name: params.name,
+      phone: params.phone,
+      email: params.email || '',
+      services: params.services,
+      priceKm: String(params.priceKm),
+      durationMin: String(params.durationMin),
+      date: params.date,
+      time: params.time,
+      note: params.note || '',
+      sendEmail: params.sendEmail ? '1' : '0',
+    });
+    const res = await fetch(`${SALON_CONFIG.webhookUrl}?${qs.toString()}`, {
+      method: 'GET',
+    });
+    const data = (await res.json()) as { status?: string; message?: string };
+    busyCache.delete(params.date);
+    return { ok: data.status === 'ok', message: data.message };
+  } catch {
+    return { ok: false, message: 'Greška u komunikaciji sa serverom.' };
+  }
+}
+
+export async function rescheduleAppointment(params: {
+  pin: string;
+  bookingId?: string;
+  eventId?: string;
+  newDate: string;
+  newTime: string;
+  notify?: boolean;
+}): Promise<{ ok: boolean; message?: string }> {
+  if (!SALON_CONFIG.webhookUrl) return { ok: false };
+  try {
+    const qs = new URLSearchParams({
+      action: 'reschedule',
+      pin: params.pin,
+      bookingId: params.bookingId || '',
+      eventId: params.eventId || '',
+      newDate: params.newDate,
+      newTime: params.newTime,
+      notify: params.notify ? '1' : '0',
+    });
+    const res = await fetch(`${SALON_CONFIG.webhookUrl}?${qs.toString()}`, {
+      method: 'GET',
+    });
+    const data = (await res.json()) as { status?: string; message?: string };
+    busyCache.clear();
+    return { ok: data.status === 'ok', message: data.message };
+  } catch {
+    return { ok: false, message: 'Greška pri pomjeranju termina.' };
+  }
+}
+
+export async function fetchClients(pin: string): Promise<ClientProfile[] | null> {
+  if (!SALON_CONFIG.webhookUrl) return null;
+  try {
+    const url = `${SALON_CONFIG.webhookUrl}?action=clients&pin=${encodeURIComponent(pin)}`;
+    const res = await fetch(url, { method: 'GET' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      status?: string;
+      clients?: ClientProfile[];
+    };
+    if (data.status !== 'ok' || !Array.isArray(data.clients)) return null;
+    return data.clients;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveClientNote(
+  pin: string,
+  key: string,
+  note: string
+): Promise<boolean> {
+  if (!SALON_CONFIG.webhookUrl) return false;
+  try {
+    const qs = new URLSearchParams({
+      action: 'saveClientNote',
+      pin,
+      key,
+      note,
+    });
+    const res = await fetch(`${SALON_CONFIG.webhookUrl}?${qs.toString()}`, {
+      method: 'GET',
+    });
+    const data = (await res.json()) as { status?: string };
+    return data.status === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+export async function saveStudioSettings(params: {
+  pin: string;
+  workingDays: number[];
+  timeSlots: string[];
+  newPin?: string;
+}): Promise<{ ok: boolean; pinChanged?: boolean; message?: string }> {
+  if (!SALON_CONFIG.webhookUrl) return { ok: false };
+  try {
+    const qs = new URLSearchParams({
+      action: 'saveSettings',
+      pin: params.pin,
+      workingDays: params.workingDays.join(','),
+      timeSlots: params.timeSlots.join(','),
+      newPin: params.newPin || '',
+    });
+    const res = await fetch(`${SALON_CONFIG.webhookUrl}?${qs.toString()}`, {
+      method: 'GET',
+    });
+    const data = (await res.json()) as {
+      status?: string;
+      pinChanged?: boolean;
+      message?: string;
+    };
+    return {
+      ok: data.status === 'ok',
+      pinChanged: Boolean(data.pinChanged),
+      message: data.message,
+    };
+  } catch {
+    return { ok: false, message: 'Greška pri čuvanju podešavanja.' };
   }
 }
 

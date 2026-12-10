@@ -2,70 +2,50 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
-  Calendar,
+  CalendarClock,
   CalendarDays,
-  CalendarOff,
-  CalendarPlus,
-  Check,
-  Clock,
   Cloud,
-  Copy,
+  LayoutDashboard,
   Loader2,
   Lock,
-  Mail,
-  MessageCircle,
-  Phone,
   RefreshCw,
-  Trash2,
+  Settings,
   Unlock,
+  Users,
   X,
-  XCircle,
-  ZoomIn,
 } from 'lucide-react';
-import { SALON_CONFIG, TIME_SLOTS } from '../data/salonData';
-import type { BookingRequest, BookingStatus } from '../types/salon';
+import { SALON_CONFIG } from '../data/salonData';
+import type {
+  BookingRequest,
+  BookingStatus,
+  CalendarEventItem,
+  ClientProfile,
+  StudioSettings,
+} from '../types/salon';
 import {
   blockRemoteCalendar,
-  buildGoogleCalendarUrl,
+  createManualBooking,
   deleteCalendarEvent,
   deleteRemoteBooking,
   fetchCalendarEvents,
+  fetchClients,
   fetchRemoteBookings,
   formatDateReadable,
-  formatDuration,
-  getTodayIso,
+  rescheduleAppointment,
+  saveClientNote,
+  saveStudioSettings,
   updateRemoteBookingStatus,
-  type CalendarEventItem,
+  verifyRemotePin,
 } from '../utils/bookings';
+import { OverviewTab } from './admin/OverviewTab';
+import { CalendarTab, type PrefillNewBooking } from './admin/CalendarTab';
+import { ClientsTab } from './admin/ClientsTab';
+import { SettingsTab } from './admin/SettingsTab';
 
-interface AdminModalProps {
-  open: boolean;
-  onClose: () => void;
-  bookings: BookingRequest[];
-  onUpdateStatus: (id: string, status: BookingStatus) => void;
-  onDeleteBooking: (id: string) => void;
-  onCalendarMutated: () => void;
-}
-
-const STATUS_BADGE: Record<
-  BookingStatus,
-  { label: string; className: string }
-> = {
-  pending: {
-    label: 'Čeka potvrdu',
-    className: 'bg-[#C59B76]/18 text-[#845C36] border-[#C59B76]/40',
-  },
-  confirmed: {
-    label: 'Potvrđeno',
-    className: 'bg-[#4E8360]/14 text-[#2F6241] border-[#4E8360]/35',
-  },
-  rejected: {
-    label: 'Odbijeno',
-    className: 'bg-[#B76E79]/16 text-[#8B3E4A] border-[#B76E79]/40',
-  },
-};
-
-const END_TIME_OPTIONS = [
+const RESCHEDULE_TIME_OPTIONS = [
+  '08:00',
+  '08:30',
+  '09:00',
   '09:30',
   '10:00',
   '10:30',
@@ -88,30 +68,27 @@ const END_TIME_OPTIONS = [
   '19:00',
   '19:30',
   '20:00',
-  '20:30',
-  '21:00',
 ] as const;
 
-function normalizePhoneForWhatsApp(raw: string): string {
-  let digits = raw.replace(/[^\d]/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('00')) digits = digits.slice(2);
-  if (digits.startsWith('0') && digits.length >= 8 && digits.length <= 10) {
-    digits = `387${digits.slice(1)}`;
-  }
-  return digits;
-}
+type DashboardTab = 'overview' | 'calendar' | 'clients' | 'settings';
 
-function addMinutesToTime(hhmm: string, minutes: number): string {
-  const [h, m] = hhmm.split(':').map(Number);
-  const total = Math.min((h || 0) * 60 + (m || 0) + minutes, 23 * 60 + 45);
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+interface AdminModalProps {
+  open: boolean;
+  onClose: () => void;
+  bookings: BookingRequest[];
+  studioSettings: StudioSettings;
+  onStudioSettingsUpdated: (next: StudioSettings) => void;
+  onUpdateStatus: (id: string, status: BookingStatus) => void;
+  onDeleteBooking: (id: string) => void;
+  onCalendarMutated: () => void;
 }
 
 export function AdminModal({
   open,
   onClose,
   bookings: localBookings,
+  studioSettings,
+  onStudioSettingsUpdated,
   onUpdateStatus,
   onDeleteBooking,
   onCalendarMutated,
@@ -120,38 +97,50 @@ export function AdminModal({
   const [pinInput, setPinInput] = useState('');
   const [activePin, setActivePin] = useState('');
   const [pinError, setPinError] = useState(false);
-  const [activeView, setActiveView] = useState<'requests' | 'schedule'>('requests');
-  const [statusFilter, setStatusFilter] = useState<'all' | BookingStatus>('all');
-  const [copiedReplyId, setCopiedReplyId] = useState<string | null>(null);
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [prefillNewBooking, setPrefillNewBooking] =
+    useState<PrefillNewBooking | null>(null);
+
+  // Live server data
+  const [remoteBookings, setRemoteBookings] = useState<BookingRequest[] | null>(
+    null
+  );
+  const [calendarEvents, setCalendarEvents] = useState<
+    CalendarEventItem[] | null
+  >(null);
+  const [clients, setClients] = useState<ClientProfile[] | null>(null);
+  const [isLoadingRemote, setIsLoadingRemote] = useState(false);
+  const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
+  const [busyEventId, setBusyEventId] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  // Overlays: Photo Lightbox, Safe Delete Confirmation, Reschedule Dialog
   const [zoomedPhoto, setZoomedPhoto] = useState<{
     src: string;
     clientName: string;
     referenceCode: string;
   } | null>(null);
 
-  // Live server sync state
-  const [remoteBookings, setRemoteBookings] = useState<BookingRequest[] | null>(null);
-  const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[] | null>(null);
-  const [isLoadingRemote, setIsLoadingRemote] = useState(false);
-  const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
-  const [busyEventId, setBusyEventId] = useState<string | null>(null);
-  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
-
-  // Confirmation modal state to prevent accidental deletion on mobile
   const [confirmDialog, setConfirmDialog] = useState<
     | { type: 'booking'; booking: BookingRequest }
     | { type: 'calendarEvent'; event: CalendarEventItem }
     | null
   >(null);
 
-  // Manual calendar block form state
-  const [showBlockForm, setShowBlockForm] = useState(false);
-  const [blockDate, setBlockDate] = useState(() => getTodayIso());
-  const [blockAllDay, setBlockAllDay] = useState(false);
-  const [blockStart, setBlockStart] = useState<string>('12:00');
-  const [blockEnd, setBlockEnd] = useState<string>('13:30');
-  const [blockTitle, setBlockTitle] = useState('');
-  const [isBlocking, setIsBlocking] = useState(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState<{
+    bookingId?: string;
+    eventId?: string;
+    title: string;
+    currentDate: string;
+    currentTime: string;
+    email?: string;
+  } | null>(null);
+  const [reschedDate, setReschedDate] = useState('');
+  const [reschedTime, setReschedTime] = useState('10:00');
+  const [reschedNotify, setReschedNotify] = useState(true);
+  const [isRescheduling, setIsRescheduling] = useState(false);
 
   const showFeedback = useCallback((msg: string) => {
     setActionFeedback(msg);
@@ -160,16 +149,16 @@ export function AdminModal({
     }, 4500);
   }, []);
 
-  const syncFromServer = useCallback(async (pinToUse: string) => {
+  const syncAllFromServer = useCallback(async (pinToUse: string) => {
     setIsLoadingRemote(true);
-    const [list, events] = await Promise.all([
+    const [list, events, clientList] = await Promise.all([
       fetchRemoteBookings(pinToUse),
       fetchCalendarEvents(pinToUse),
+      fetchClients(pinToUse),
     ]);
-    if (list !== null) {
-      setRemoteBookings(list);
-    }
+    if (list !== null) setRemoteBookings(list);
     setCalendarEvents(events);
+    setClients(clientList);
     setIsLoadingRemote(false);
   }, []);
 
@@ -182,6 +171,8 @@ export function AdminModal({
       if (e.key === 'Escape') {
         if (confirmDialog) {
           setConfirmDialog(null);
+        } else if (rescheduleTarget) {
+          setRescheduleTarget(null);
         } else if (zoomedPhoto) {
           setZoomedPhoto(null);
         } else {
@@ -194,18 +185,23 @@ export function AdminModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose, zoomedPhoto, confirmDialog]);
+  }, [open, onClose, zoomedPhoto, confirmDialog, rescheduleTarget]);
 
   useEffect(() => {
     if (open && unlocked && activePin) {
-      void syncFromServer(activePin);
+      void syncAllFromServer(activePin);
     }
-  }, [open, unlocked, activePin, syncFromServer]);
+  }, [open, unlocked, activePin, syncAllFromServer]);
 
-  const handlePinSubmit = (e: React.FormEvent) => {
+  const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const entered = pinInput.trim();
-    if (entered === SALON_CONFIG.adminPin) {
+    if (!entered) return;
+    setIsVerifyingPin(true);
+    const res = await verifyRemotePin(entered);
+    setIsVerifyingPin(false);
+
+    if (res.ok) {
       setActivePin(entered);
       setUnlocked(true);
       setPinError(false);
@@ -216,7 +212,7 @@ export function AdminModal({
     }
   };
 
-  // Merge remote server bookings with any local-only attachments (e.g. inspirationImage on same device)
+  // Merge remote server bookings with local same-device inspiration photos
   const mergedBookings = useMemo(() => {
     if (remoteBookings === null) {
       return localBookings;
@@ -242,7 +238,13 @@ export function AdminModal({
     return combined;
   }, [remoteBookings, localBookings]);
 
-  const handleConfirm = async (booking: BookingRequest) => {
+  const pendingCount = useMemo(
+    () => mergedBookings.filter((b) => b.status === 'pending').length,
+    [mergedBookings]
+  );
+
+  // Handlers
+  const handleConfirmBooking = async (booking: BookingRequest) => {
     setBusyBookingId(booking.id);
     if (booking.fromServer && booking.token) {
       const res = await updateRemoteBookingStatus(
@@ -259,9 +261,9 @@ export function AdminModal({
             : prev
         );
         onCalendarMutated();
-        void syncFromServer(activePin);
+        void syncAllFromServer(activePin);
         showFeedback(
-          `Termin za ${booking.clientName} je potvrđen, upisan u Google Kalendar i klijentkinji je poslat email.`
+          `Termin za ${booking.clientName} je potvrđen, zaključan u kalendaru i poslat je email.`
         );
       } else {
         showFeedback(res.message || 'Greška pri potvrdi termina.');
@@ -273,7 +275,7 @@ export function AdminModal({
     setBusyBookingId(null);
   };
 
-  const handleReject = async (booking: BookingRequest) => {
+  const handleRejectBooking = async (booking: BookingRequest) => {
     setBusyBookingId(booking.id);
     if (booking.fromServer && booking.token) {
       const res = await updateRemoteBookingStatus(
@@ -291,7 +293,7 @@ export function AdminModal({
         );
         if (booking.status === 'confirmed') {
           onCalendarMutated();
-          void syncFromServer(activePin);
+          void syncAllFromServer(activePin);
         }
         showFeedback(
           `Zahtjev za ${booking.clientName} je odbijen i klijentkinji je poslat email.`
@@ -313,11 +315,11 @@ export function AdminModal({
         prev ? prev.filter((b) => b.id !== booking.id) : prev
       );
       onCalendarMutated();
-      void syncFromServer(activePin);
+      void syncAllFromServer(activePin);
       showFeedback(
         booking.status === 'confirmed'
-          ? 'Termin je otkazan i satnica je ponovo slobodna u Google Kalendaru.'
-          : 'Zahtjev je trajno obrisan.'
+          ? 'Termin je otkazan i satnica je ponovo slobodna u kalendaru.'
+          : 'Zahtjev je obrisan.'
       );
     } else {
       onDeleteBooking(booking.id);
@@ -334,12 +336,12 @@ export function AdminModal({
         prev ? prev.filter((ev) => ev.id !== event.id) : prev
       );
       onCalendarMutated();
-      void syncFromServer(activePin);
+      void syncAllFromServer(activePin);
       showFeedback(
-        `Termin „${event.title}“ (${formatDateReadable(event.date)}) je uklonjen iz Google Kalendara i satnica je slobodna.`
+        `Termin „${event.title}“ (${formatDateReadable(event.date)}) je uklonjen i satnica je slobodna.`
       );
     } else {
-      showFeedback('Brisanje iz Google Kalendara nije uspjelo. Pokušajte ponovo.');
+      showFeedback('Brisanje iz Google Kalendara nije uspjelo.');
     }
     setBusyEventId(null);
   };
@@ -355,75 +357,188 @@ export function AdminModal({
     }
   };
 
-  const handleManualBlockSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!blockDate) return;
-    if (!blockAllDay && blockEnd <= blockStart) {
-      showFeedback('Vrijeme završetka mora biti poslije vremena početka.');
-      return;
+  const handleCreateManualBooking = async (params: {
+    name: string;
+    phone: string;
+    email?: string;
+    services: string;
+    priceKm: number;
+    durationMin: number;
+    date: string;
+    time: string;
+    note?: string;
+    sendEmail?: boolean;
+  }) => {
+    const res = await createManualBooking({
+      pin: activePin,
+      ...params,
+    });
+    if (res.ok) {
+      onCalendarMutated();
+      void syncAllFromServer(activePin);
+      showFeedback(
+        `Termin za ${params.name} (${formatDateReadable(params.date)} u ${params.time}) je upisan i zaključan.`
+      );
+      return true;
     }
-    setIsBlocking(true);
+    showFeedback(
+      res.message || 'Nije uspjelo zakazivanje termina. Provjerite verziju Google skripte.'
+    );
+    return false;
+  };
+
+  const handleBlockCalendar = async (params: {
+    date: string;
+    allDay: boolean;
+    start?: string;
+    end?: string;
+    title?: string;
+  }) => {
     const ok = await blockRemoteCalendar({
       pin: activePin,
-      date: blockDate,
-      allDay: blockAllDay,
-      start: blockStart,
-      end: blockEnd,
-      title: blockTitle.trim() || (blockAllDay ? 'Slobodan dan' : 'Instagram termin'),
+      ...params,
     });
-    setIsBlocking(false);
     if (ok) {
-      setShowBlockForm(false);
-      setBlockTitle('');
       onCalendarMutated();
-      void syncFromServer(activePin);
+      void syncAllFromServer(activePin);
       showFeedback(
-        blockAllDay
-          ? `Datum ${formatDateReadable(blockDate)} je zatvoren u Google Kalendaru.`
-          : `Termin ${blockStart}–${blockEnd} (${formatDateReadable(blockDate)}) je zaključan u Google Kalendaru.`
+        params.allDay
+          ? `Datum ${formatDateReadable(params.date)} je zatvoren.`
+          : `Period ${params.start}–${params.end} (${formatDateReadable(params.date)}) je blokiran.`
+      );
+      return true;
+    }
+    showFeedback('Zaključavanje u kalendaru nije uspjelo.');
+    return false;
+  };
+
+  const openRescheduleForBooking = (b: BookingRequest) => {
+    setRescheduleTarget({
+      bookingId: b.id,
+      title: `${b.clientName} — ${b.serviceNames.join(', ')}`,
+      currentDate: b.date,
+      currentTime: b.time,
+      email: b.email,
+    });
+    setReschedDate(b.date);
+    setReschedTime(b.time);
+    setReschedNotify(Boolean(b.email));
+  };
+
+  const openRescheduleForEvent = (ev: CalendarEventItem) => {
+    setRescheduleTarget({
+      bookingId: ev.bookingId || undefined,
+      eventId: ev.id,
+      title: ev.title,
+      currentDate: ev.date,
+      currentTime: ev.start || '10:00',
+      email: ev.email,
+    });
+    setReschedDate(ev.date);
+    setReschedTime(ev.start || '10:00');
+    setReschedNotify(Boolean(ev.email));
+  };
+
+  const handleRescheduleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rescheduleTarget || !reschedDate || !reschedTime) return;
+    setIsRescheduling(true);
+    const res = await rescheduleAppointment({
+      pin: activePin,
+      bookingId: rescheduleTarget.bookingId,
+      eventId: rescheduleTarget.eventId,
+      newDate: reschedDate,
+      newTime: reschedTime,
+      notify: reschedNotify && Boolean(rescheduleTarget.email),
+    });
+    setIsRescheduling(false);
+    if (res.ok) {
+      const targetTitle = rescheduleTarget.title;
+      setRescheduleTarget(null);
+      onCalendarMutated();
+      void syncAllFromServer(activePin);
+      showFeedback(
+        `Termin „${targetTitle}“ je pomjeren na ${formatDateReadable(reschedDate)} u ${reschedTime}.`
       );
     } else {
-      showFeedback('Nije uspjelo zaključavanje u Google Kalendaru. Provjerite internet vezu.');
+      showFeedback(res.message || 'Pomjeranje termina nije uspjelo.');
     }
   };
 
-  const handleCopyReply = async (booking: BookingRequest) => {
-    const replyText =
-      booking.status === 'rejected'
-        ? `Zdravo ${booking.clientName.split(' ')[0]}, nažalost termin ${formatDateReadable(booking.date)} u ${booking.time} nije dostupan. Javite mi koji drugi dan vam odgovara pa ćemo pronaći savršen termin! — ${SALON_CONFIG.studioName}`
-        : `Zdravo ${booking.clientName.split(' ')[0]}! Vaš termin u ${SALON_CONFIG.studioName} (${SALON_CONFIG.address}) je POTVRĐEN za ${formatDateReadable(booking.date)} u ${booking.time} (${booking.serviceNames.join(', ')}). Vidimo se! ✨`;
-
-    try {
-      await navigator.clipboard.writeText(replyText);
-    } catch {
-      // Ignore if clipboard blocked
+  const handleSaveClientNote = async (key: string, note: string) => {
+    const ok = await saveClientNote(activePin, key, note);
+    if (ok) {
+      setClients((prev) =>
+        prev ? prev.map((c) => (c.key === key ? { ...c, note } : c)) : prev
+      );
     }
-    setCopiedReplyId(booking.id);
-    window.setTimeout(() => setCopiedReplyId(null), 2500);
+    return ok;
   };
 
-  const counts = {
-    all: mergedBookings.length,
-    pending: mergedBookings.filter((b) => b.status === 'pending').length,
-    confirmed: mergedBookings.filter((b) => b.status === 'confirmed').length,
-    rejected: mergedBookings.filter((b) => b.status === 'rejected').length,
-  };
-
-  const filteredBookings =
-    statusFilter === 'all'
-      ? mergedBookings
-      : mergedBookings.filter((b) => b.status === statusFilter);
-
-  const groupedCalendarEvents = useMemo(() => {
-    if (!calendarEvents) return [];
-    const map = new Map<string, CalendarEventItem[]>();
-    calendarEvents.forEach((ev) => {
-      const existing = map.get(ev.date) ?? [];
-      existing.push(ev);
-      map.set(ev.date, existing);
+  const handleSaveSettings = async (params: {
+    workingDays: number[];
+    timeSlots: string[];
+    newPin?: string;
+  }) => {
+    const res = await saveStudioSettings({
+      pin: activePin,
+      workingDays: params.workingDays,
+      timeSlots: params.timeSlots,
+      newPin: params.newPin,
     });
-    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
-  }, [calendarEvents]);
+    if (res.ok) {
+      onStudioSettingsUpdated({
+        workingDays: params.workingDays,
+        timeSlots: params.timeSlots,
+      });
+      if (res.pinChanged && params.newPin) {
+        setActivePin(params.newPin);
+      }
+      showFeedback(
+        res.pinChanged
+          ? 'Podešavanja i novi PIN kod su sačuvani.'
+          : 'Radno vrijeme i satnice su sačuvani i aktivni na sajtu.'
+      );
+    } else {
+      showFeedback(
+        res.message || 'Čuvanje podešavanja nije uspjelo. Provjerite verziju Google skripte.'
+      );
+    }
+    return { ok: res.ok, pinChanged: res.pinChanged };
+  };
+
+  const navItems: {
+    id: DashboardTab;
+    label: string;
+    icon: typeof LayoutDashboard;
+    badge?: number;
+  }[] = [
+    {
+      id: 'overview',
+      label: 'Pregled',
+      icon: LayoutDashboard,
+      badge: pendingCount > 0 ? pendingCount : undefined,
+    },
+    {
+      id: 'calendar',
+      label: 'Kalendar',
+      icon: CalendarDays,
+      badge:
+        calendarEvents !== null && calendarEvents.length > 0
+          ? calendarEvents.length
+          : undefined,
+    },
+    {
+      id: 'clients',
+      label: 'Klijentkinje',
+      icon: Users,
+    },
+    {
+      id: 'settings',
+      label: 'Podešavanja',
+      icon: Settings,
+    },
+  ];
 
   return (
     <>
@@ -434,64 +549,76 @@ export function AdminModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.22 }}
-            onClick={onClose}
-            className="fixed inset-0 z-[90] flex items-center justify-center bg-[#0A0A0A]/80 p-3 sm:p-6 backdrop-blur-lg"
+            onClick={unlocked ? undefined : onClose}
+            className={`fixed inset-0 z-[90] flex items-center justify-center bg-[#0A0A0A]/80 backdrop-blur-lg ${
+              unlocked ? 'p-0 sm:p-4' : 'p-3 sm:p-6'
+            }`}
             role="dialog"
             aria-modal="true"
-            aria-label="Pregled zahtjeva"
+            aria-label="Studio Panel"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 14 }}
+              initial={{ opacity: 0, scale: unlocked ? 0.98 : 0.95, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              exit={{ opacity: 0, scale: 0.96, y: 10 }}
+              transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className={`relative w-full overflow-hidden rounded-[28px] border border-[#C59B76]/35 bg-[#FAF7F2] shadow-2xl ${
-                unlocked ? 'max-w-4xl max-h-[90vh] flex flex-col' : 'max-w-md'
+              className={`relative w-full overflow-hidden border border-[#C59B76]/35 bg-[#FAF7F2] shadow-2xl ${
+                unlocked
+                  ? 'h-[100dvh] sm:h-[92vh] sm:max-w-5xl rounded-none sm:rounded-[28px] flex flex-col'
+                  : 'max-w-md rounded-[28px]'
               }`}
             >
-              {/* Header */}
-              <div className="flex items-center justify-between border-b border-[#C59B76]/22 bg-[#FFFDF9] px-5 sm:px-6 py-4">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#1F1D1B] text-[#DFC3A6]">
+              {/* Top App Header */}
+              <div className="shrink-0 flex items-center justify-between border-b border-[#C59B76]/22 bg-[#FFFDF9] px-4 sm:px-6 py-3.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1F1D1B] text-[#DFC3A6]">
                     {unlocked ? (
                       <Unlock className="h-4 w-4" />
                     ) : (
                       <Lock className="h-4 w-4" />
                     )}
                   </div>
-                  <div>
-                    <h3 className="font-serif text-xl font-medium text-[#1F1D1B] leading-tight">
-                      Pregled zahtjeva
+                  <div className="min-w-0">
+                    <h3 className="font-serif text-lg sm:text-xl font-medium text-[#1F1D1B] leading-tight truncate">
+                      {unlocked ? 'Studio Panel' : 'Pregled zahtjeva'}
                     </h3>
-                    <p className="text-[11px] text-[#7D7064]">
+                    <p className="text-[11px] text-[#7D7064] truncate">
                       {SALON_CONFIG.studioName} • {SALON_CONFIG.ownerName}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2">
                   {unlocked && (
                     <>
+                      <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-[#3F7A54]/25 bg-[#F2F8F4] px-2.5 py-1 text-[11px] font-medium text-[#2A593B]">
+                        <Cloud className="h-3 w-3" />
+                        {remoteBookings !== null
+                          ? 'Sinhronizovano'
+                          : 'Lokalno'}
+                      </span>
+
                       <button
                         type="button"
-                        onClick={() => void syncFromServer(activePin)}
+                        onClick={() => void syncAllFromServer(activePin)}
                         disabled={isLoadingRemote}
-                        title="Osvježi zahtjeve"
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[#C59B76]/35 px-3 py-1.5 text-[11px] font-medium text-[#5A4F44] hover:bg-[#EFE6DD] disabled:opacity-50 cursor-pointer"
+                        title="Osvježi podatke"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#C59B76]/35 px-2.5 sm:px-3 py-1.5 text-[11px] font-medium text-[#5A4F44] hover:bg-[#EFE6DD] disabled:opacity-50 cursor-pointer"
                       >
                         <RefreshCw
                           className={`h-3.5 w-3.5 ${isLoadingRemote ? 'animate-spin' : ''}`}
                         />
                         <span className="hidden sm:inline">Osvježi</span>
                       </button>
+
                       <button
                         type="button"
                         onClick={() => {
                           setUnlocked(false);
                           setActivePin('');
                         }}
-                        className="rounded-full border border-[#C59B76]/35 px-3 py-1.5 text-[11px] font-medium text-[#6B5F54] hover:bg-[#EFE6DD] cursor-pointer"
+                        className="rounded-full border border-[#C59B76]/35 px-2.5 sm:px-3 py-1.5 text-[11px] font-medium text-[#6B5F54] hover:bg-[#EFE6DD] cursor-pointer"
                       >
                         Zaključaj
                       </button>
@@ -500,7 +627,7 @@ export function AdminModal({
                   <button
                     type="button"
                     onClick={onClose}
-                    aria-label="Zatvori pregled zahtjeva"
+                    aria-label="Zatvori panel"
                     className="flex h-9 w-9 items-center justify-center rounded-full border border-[#C59B76]/30 text-[#1F1D1B] hover:bg-[#EFE6DD] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
@@ -523,7 +650,7 @@ export function AdminModal({
                     Unesite pristupni PIN
                   </h4>
                   <p className="mt-1 text-xs text-[#776B5F]">
-                    Pristup za upravljanje zahtjevima i kalendarom salona.
+                    Pristup za upravljanje terminima, rasporedom i klijentkinjama.
                   </p>
 
                   <motion.div
@@ -555,584 +682,279 @@ export function AdminModal({
 
                   <button
                     type="submit"
-                    className="mt-6 w-full rounded-full bg-[#1F1D1B] py-3.5 text-xs font-medium uppercase tracking-[0.16em] text-[#FAF7F2] transition-colors hover:bg-[#312C28] cursor-pointer"
+                    disabled={isVerifyingPin}
+                    className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#1F1D1B] py-3.5 text-xs font-medium uppercase tracking-[0.16em] text-[#FAF7F2] transition-colors hover:bg-[#312C28] disabled:opacity-60 cursor-pointer"
                   >
-                    Otključaj pregled
+                    {isVerifyingPin && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    <span>Otključaj Studio Panel</span>
                   </button>
                 </form>
               ) : (
-                <div className="flex-1 overflow-y-auto">
-                  {/* Stats, Mode Switcher & Quick Block Bar */}
-                  <div className="border-b border-[#C59B76]/18 bg-[#EFE6DD]/45 px-5 sm:px-6 py-4 space-y-3.5">
-                    {/* Primary View Switcher: Zahtjevi vs Raspored (Kalendar) */}
-                    <div className="flex flex-wrap items-center justify-between gap-2.5">
-                      <div className="inline-flex rounded-full border border-[#C59B76]/35 bg-[#FAF7F2] p-1">
-                        <button
-                          type="button"
-                          onClick={() => setActiveView('requests')}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                            activeView === 'requests'
-                              ? 'bg-[#1F1D1B] text-[#FAF7F2]'
-                              : 'text-[#5F554B] hover:text-[#1F1D1B]'
-                          }`}
-                        >
-                          <span>Zahtjevi</span>
-                          {counts.pending > 0 && (
-                            <span
-                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                                activeView === 'requests'
-                                  ? 'bg-[#C59B76] text-[#141210]'
-                                  : 'bg-[#C59B76]/25 text-[#7A5635]'
-                              }`}
-                            >
-                              {counts.pending}
-                            </span>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveView('schedule')}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                            activeView === 'schedule'
-                              ? 'bg-[#1F1D1B] text-[#FAF7F2]'
-                              : 'text-[#5F554B] hover:text-[#1F1D1B]'
-                          }`}
-                        >
-                          <CalendarDays className="h-3.5 w-3.5 text-[#C59B76]" />
-                          <span>
-                            Raspored
-                            {calendarEvents !== null
-                              ? ` (${calendarEvents.length})`
-                              : ''}
-                          </span>
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-2.5">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] text-[#7A6D60]">
-                          <Cloud className="h-3.5 w-3.5 text-[#3F7A54]" />
-                          {remoteBookings !== null
-                            ? 'Sinhronizovano sa kalendarom'
-                            : 'Lokalni prikaz'}
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={() => setShowBlockForm((v) => !v)}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[#1F1D1B] px-3.5 py-1.5 text-[11px] font-medium text-[#FAF7F2] hover:bg-[#312C28] cursor-pointer"
-                        >
-                          <CalendarOff className="h-3.5 w-3.5 text-[#DFC3A6]" />
-                          <span>
-                            {showBlockForm ? 'Zatvori' : 'Blokiraj termin / dan'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Sub-filters for Zahtjevi view */}
-                    {activeView === 'requests' && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {(
-                          [
-                            { id: 'all', label: `Sve (${counts.all})` },
-                            {
-                              id: 'pending',
-                              label: `Na čekanju (${counts.pending})`,
-                            },
-                            {
-                              id: 'confirmed',
-                              label: `Potvrđeno (${counts.confirmed})`,
-                            },
-                            {
-                              id: 'rejected',
-                              label: `Odbijeno (${counts.rejected})`,
-                            },
-                          ] as const
-                        ).map((tab) => (
+                <>
+                  {/* Desktop Horizontal Tab Navigation */}
+                  <div className="hidden sm:flex shrink-0 items-center justify-between border-b border-[#C59B76]/18 bg-[#EFE6DD]/45 px-6 py-2.5">
+                    <div className="flex items-center gap-1.5">
+                      {navItems.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.id;
+                        return (
                           <button
-                            key={tab.id}
+                            key={item.id}
                             type="button"
-                            onClick={() => setStatusFilter(tab.id)}
-                            className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                              statusFilter === tab.id
-                                ? 'bg-[#1F1D1B] text-[#FAF7F2]'
-                                : 'border border-[#C59B76]/30 bg-[#FAF7F2] text-[#5F554B] hover:border-[#C59B76]'
+                            onClick={() => setActiveTab(item.id)}
+                            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#1F1D1B] text-[#FAF7F2] shadow-xs'
+                                : 'text-[#5E544B] hover:bg-[#FAF7F2] hover:text-[#1F1D1B]'
                             }`}
                           >
-                            {tab.label}
+                            <Icon
+                              className={`h-3.5 w-3.5 ${active ? 'text-[#DFC3A6]' : 'text-[#9B724E]'}`}
+                            />
+                            <span>{item.label}</span>
+                            {item.badge !== undefined && (
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  active
+                                    ? 'bg-[#C59B76] text-[#141210]'
+                                    : 'bg-[#C59B76]/25 text-[#7A5635]'
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
                           </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Manual Calendar Block Form */}
-                    <AnimatePresence>
-                      {showBlockForm && (
-                        <motion.form
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: 'auto' }}
-                          exit={{ opacity: 0, height: 0 }}
-                          onSubmit={handleManualBlockSubmit}
-                          className="overflow-hidden rounded-2xl border border-[#C59B76]/35 bg-[#FFFDF9] p-4"
-                        >
-                          <p className="text-xs font-semibold text-[#1F1D1B] mb-3">
-                            Ručno zaključaj satnicu ili cijeli dan u Google Kalendaru
-                          </p>
-                          <div className="grid gap-3 sm:grid-cols-4">
-                            <div>
-                              <label className="block text-[10px] uppercase tracking-[0.14em] text-[#7A6D60] mb-1">
-                                Datum
-                              </label>
-                              <input
-                                type="date"
-                                required
-                                value={blockDate}
-                                onChange={(e) => setBlockDate(e.target.value)}
-                                className="w-full rounded-xl border border-[#C59B76]/35 bg-[#FAF7F2] px-3 py-2 text-xs text-[#1F1D1B]"
-                              />
-                            </div>
-
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] uppercase tracking-[0.14em] text-[#7A6D60] mb-1">
-                                Naziv / Napomena
-                              </label>
-                              <input
-                                type="text"
-                                value={blockTitle}
-                                onChange={(e) => setBlockTitle(e.target.value)}
-                                placeholder={
-                                  blockAllDay
-                                    ? 'npr. Slobodan dan'
-                                    : 'npr. Instagram klijentkinja — Ana'
-                                }
-                                className="w-full rounded-xl border border-[#C59B76]/35 bg-[#FAF7F2] px-3 py-2 text-xs text-[#1F1D1B]"
-                              />
-                            </div>
-
-                            <div className="flex items-end">
-                              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1F1D1B] py-2 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={blockAllDay}
-                                  onChange={(e) => setBlockAllDay(e.target.checked)}
-                                  className="rounded accent-[#1F1D1B]"
-                                />
-                                <span>Cijeli dan</span>
-                              </label>
-                            </div>
-
-                            {!blockAllDay && (
-                              <div className="grid grid-cols-2 gap-3 sm:col-span-2">
-                                <div>
-                                  <label className="block text-[10px] uppercase tracking-[0.14em] text-[#7A6D60] mb-1">
-                                    Od
-                                  </label>
-                                  <select
-                                    value={blockStart}
-                                    onChange={(e) => {
-                                      const nextStart = e.target.value;
-                                      setBlockStart(nextStart);
-                                      const candidate = addMinutesToTime(nextStart, 90);
-                                      setBlockEnd(
-                                        (END_TIME_OPTIONS as readonly string[]).includes(candidate)
-                                          ? candidate
-                                          : '20:00'
-                                      );
-                                    }}
-                                    className="w-full rounded-xl border border-[#C59B76]/35 bg-[#FAF7F2] px-3 py-2 text-xs text-[#1F1D1B]"
-                                  >
-                                    {TIME_SLOTS.map((s) => (
-                                      <option key={s} value={s}>
-                                        {s}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                                <div>
-                                  <label className="block text-[10px] uppercase tracking-[0.14em] text-[#7A6D60] mb-1">
-                                    Do
-                                  </label>
-                                  <select
-                                    value={blockEnd}
-                                    onChange={(e) => setBlockEnd(e.target.value)}
-                                    className="w-full rounded-xl border border-[#C59B76]/35 bg-[#FAF7F2] px-3 py-2 text-xs text-[#1F1D1B]"
-                                  >
-                                    {END_TIME_OPTIONS.map((t) => (
-                                      <option key={t} value={t}>
-                                        {t}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              </div>
-                            )}
-
-                            <div className="sm:col-span-2 flex items-end justify-end">
-                              <button
-                                type="submit"
-                                disabled={isBlocking}
-                                className="inline-flex items-center gap-2 rounded-full bg-[#2E5E40] px-5 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-[#254D34] disabled:opacity-50 cursor-pointer"
-                              >
-                                {isBlocking && (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                )}
-                                <span>Zaključaj u kalendaru</span>
-                              </button>
-                            </div>
-                          </div>
-                        </motion.form>
-                      )}
-                    </AnimatePresence>
-
-                    {actionFeedback && (
-                      <div className="rounded-xl border border-[#3F7A54]/35 bg-[#F2F8F4] px-3.5 py-2 text-xs font-medium text-[#2A593B]">
-                        {actionFeedback}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Content: Zahtjevi OR Raspored (Kalendar) */}
-                  {activeView === 'schedule' ? (
-                    <div className="p-5 sm:p-6 space-y-5">
-                      {isLoadingRemote && calendarEvents === null ? (
-                        <div className="flex items-center justify-center gap-2 py-12 text-sm text-[#7B6E62]">
-                          <Loader2 className="h-4 w-4 animate-spin text-[#C59B76]" />
-                          <span>Učitavanje rasporeda iz Google Kalendara...</span>
-                        </div>
-                      ) : calendarEvents === null ? (
-                        <div className="rounded-2xl border border-dashed border-[#C59B76]/40 bg-[#FFFDF9] p-8 text-center">
-                          <CalendarDays className="mx-auto h-7 w-7 text-[#C59B76]" />
-                          <p className="mt-3 text-sm font-medium text-[#1F1D1B]">
-                            Raspored iz Google Kalendara trenutno nije sinhronizovan
-                          </p>
-                          <p className="mt-1 text-xs text-[#7B6E62] max-w-md mx-auto">
-                            Kliknite „Osvježi“ u gornjem uglu. Ako ste upravo ažurirali sajt, objavite novu verziju Google skripte (Code.gs).
-                          </p>
-                        </div>
-                      ) : groupedCalendarEvents.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-[#C59B76]/35 bg-[#FFFDF9] py-12 text-center text-sm text-[#7B6E62]">
-                          Trenutno nema zakazanih niti blokiranih termina u narednih 60 dana.
-                        </div>
-                      ) : (
-                        groupedCalendarEvents.map(([dateIso, eventsForDay]) => (
-                          <div key={dateIso} className="space-y-2.5">
-                            <div className="flex items-center gap-2">
-                              <Calendar className="h-4 w-4 text-[#C59B76]" />
-                              <h4 className="font-serif text-lg font-medium text-[#1F1D1B]">
-                                {formatDateReadable(dateIso)}
-                              </h4>
-                            </div>
-
-                            <div className="space-y-2.5">
-                              {eventsForDay.map((ev) => {
-                                const isEvBusy = busyEventId === ev.id;
-                                return (
-                                  <div
-                                    key={ev.id}
-                                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-[#C59B76]/25 bg-[#FFFDF9] p-4 shadow-xs"
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        {ev.allDay ? (
-                                          <span className="inline-flex items-center rounded-full border border-[#B76E79]/40 bg-[#B76E79]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#8C3D49]">
-                                            Cijeli dan
-                                          </span>
-                                        ) : (
-                                          <span className="inline-flex items-center gap-1 rounded-full border border-[#C59B76]/35 bg-[#FAF7F2] px-2.5 py-0.5 text-xs font-semibold text-[#1F1D1B]">
-                                            <Clock className="h-3 w-3 text-[#C59B76]" />
-                                            {ev.start} – {ev.end}
-                                          </span>
-                                        )}
-                                        <span
-                                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                                            ev.isSalonBooking
-                                              ? 'border-[#4E8360]/30 bg-[#4E8360]/10 text-[#2F6241]'
-                                              : 'border-[#C59B76]/30 bg-[#EFE6DD]/70 text-[#6B5B4B]'
-                                          }`}
-                                        >
-                                          {ev.isSalonBooking
-                                            ? 'Termin sa sajta'
-                                            : 'Ručni unos / Kalendar'}
-                                        </span>
-                                      </div>
-
-                                      <p className="mt-1.5 text-sm font-semibold text-[#1F1D1B] break-words">
-                                        {ev.title}
-                                      </p>
-
-                                      {ev.description && (
-                                        <p className="mt-1 text-xs text-[#6B6056] whitespace-pre-line line-clamp-3">
-                                          {ev.description}
-                                        </p>
-                                      )}
-                                    </div>
-
-                                    <button
-                                      type="button"
-                                      disabled={isEvBusy}
-                                      onClick={() =>
-                                        setConfirmDialog({
-                                          type: 'calendarEvent',
-                                          event: ev,
-                                        })
-                                      }
-                                      className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-full border border-[#B76E79]/45 bg-[#B76E79]/10 px-3.5 py-2 text-xs font-medium text-[#8C3D49] transition-colors hover:bg-[#B76E79]/20 disabled:opacity-40 cursor-pointer"
-                                    >
-                                      {isEvBusy ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                      ) : (
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      )}
-                                      <span>Oslobodi / Obriši</span>
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  ) : (
-                  <div className="p-5 sm:p-6 space-y-4">
-                    {isLoadingRemote && mergedBookings.length === 0 ? (
-                      <div className="flex items-center justify-center gap-2 py-12 text-sm text-[#7B6E62]">
-                        <Loader2 className="h-4 w-4 animate-spin text-[#C59B76]" />
-                        <span>Učitavanje zahtjeva sa servera...</span>
-                      </div>
-                    ) : filteredBookings.length === 0 ? (
-                      <div className="rounded-2xl border border-dashed border-[#C59B76]/35 bg-[#FFFDF9] py-12 text-center text-sm text-[#7B6E62]">
-                        Trenutno nema zahtjeva u ovoj kategoriji.
-                      </div>
-                    ) : (
-                      filteredBookings.map((booking) => {
-                        const badge = STATUS_BADGE[booking.status];
-                        const isBusy = busyBookingId === booking.id;
-
-                        return (
-                          <article
-                            key={booking.id}
-                            className="rounded-2xl border border-[#C59B76]/25 bg-[#FFFDF9] p-4 sm:p-5 shadow-xs"
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-3">
-                              <div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono text-xs font-semibold text-[#8C6A4A]">
-                                    #{booking.referenceCode}
-                                  </span>
-                                  <span
-                                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.className}`}
-                                  >
-                                    {badge.label}
-                                  </span>
-                                </div>
-                                <h4 className="mt-1.5 font-serif text-2xl font-medium text-[#1F1D1B]">
-                                  {booking.clientName}
-                                </h4>
-                                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#6B6056]">
-                                  <span className="inline-flex items-center gap-1">
-                                    <Phone className="h-3.5 w-3.5 text-[#C59B76]" />
-                                    {booking.phone}
-                                  </span>
-                                  {booking.email && (
-                                    <span className="inline-flex items-center gap-1 text-[#B76E79]">
-                                      <Mail className="h-3.5 w-3.5" />
-                                      {booking.email}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="text-left sm:text-right">
-                                <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1F1D1B]">
-                                  <Calendar className="h-4 w-4 text-[#C59B76]" />
-                                  {formatDateReadable(booking.date)}
-                                </p>
-                                <p className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-[#6E6257] sm:justify-end w-full">
-                                  <Clock className="h-3.5 w-3.5 text-[#B76E79]" />
-                                  {booking.time} •{' '}
-                                  {formatDuration(booking.totalDurationMinutes)}{' '}
-                                  •{' '}
-                                  <strong className="text-[#1F1D1B]">
-                                    {booking.totalPriceKm} KM
-                                  </strong>
-                                </p>
-                              </div>
-                            </div>
-
-                            <div className="mt-3.5 flex flex-wrap gap-1.5">
-                              {booking.serviceNames.map((name) => (
-                                <span
-                                  key={name}
-                                  className="rounded-full bg-[#EFE6DD]/80 px-2.5 py-1 text-[11px] font-medium text-[#4E453D]"
-                                >
-                                  {name}
-                                </span>
-                              ))}
-                            </div>
-
-                            {booking.note && (
-                              <p className="mt-3 rounded-xl bg-[#FAF7F2] px-3 py-2 text-xs text-[#5E544B]">
-                                <strong className="text-[#1F1D1B]">
-                                  Napomena:
-                                </strong>{' '}
-                                {booking.note}
-                              </p>
-                            )}
-
-                            {/* Attached Inspiration Photo Thumbnail (Click for Full-Screen Lightbox) */}
-                            {booking.inspirationImage && (
-                              <div className="mt-3 flex items-center gap-3.5 rounded-xl border border-[#C59B76]/28 bg-[#FAF7F2] p-2.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setZoomedPhoto({
-                                      src: booking.inspirationImage!,
-                                      clientName: booking.clientName,
-                                      referenceCode: booking.referenceCode,
-                                    })
-                                  }
-                                  aria-label={`Uvećaj sliku željenog dizajna klijenta ${booking.clientName}`}
-                                  className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-[#C59B76]/35 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B76]"
-                                >
-                                  <img
-                                    src={booking.inspirationImage}
-                                    alt={`Inspiracija — ${booking.clientName}`}
-                                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                                  />
-                                  <span className="absolute inset-0 flex items-center justify-center bg-[#0A0A0A]/35 text-[#FAF7F2] opacity-80 sm:opacity-0 transition-opacity group-hover:opacity-100">
-                                    <ZoomIn className="h-4 w-4" />
-                                  </span>
-                                </button>
-                                <div>
-                                  <p className="text-xs font-semibold text-[#1F1D1B]">
-                                    Priložena slika inspiracije
-                                  </p>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setZoomedPhoto({
-                                        src: booking.inspirationImage!,
-                                        clientName: booking.clientName,
-                                        referenceCode: booking.referenceCode,
-                                      })
-                                    }
-                                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#8E6A49] underline underline-offset-4 hover:text-[#1F1D1B] cursor-pointer"
-                                  >
-                                    <ZoomIn className="h-3 w-3" />
-                                    <span>Otvori uvećanu sliku</span>
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Action Buttons */}
-                            <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#C59B76]/18 pt-3.5">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => void handleConfirm(booking)}
-                                  disabled={
-                                    booking.status === 'confirmed' || isBusy
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-full bg-[#2E5E40] px-4 py-2 text-xs font-medium text-[#FAF7F2] transition-opacity hover:bg-[#254D34] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                                >
-                                  {isBusy ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    <Check className="h-3.5 w-3.5" />
-                                  )}
-                                  <span>
-                                    {booking.fromServer
-                                      ? 'Potvrdi i zaključaj'
-                                      : 'Potvrdi termin'}
-                                  </span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => void handleReject(booking)}
-                                  disabled={
-                                    booking.status === 'rejected' || isBusy
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-full border border-[#B76E79]/45 bg-[#B76E79]/10 px-4 py-2 text-xs font-medium text-[#8C3D49] transition-colors hover:bg-[#B76E79]/20 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                                >
-                                  <XCircle className="h-3.5 w-3.5" />
-                                  <span>Odbij</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyReply(booking)}
-                                  className="inline-flex items-center gap-1.5 rounded-full border border-[#C59B76]/35 bg-[#FAF7F2] px-3.5 py-2 text-xs font-medium text-[#5E544A] hover:bg-[#EFE6DD] cursor-pointer"
-                                >
-                                  <Copy className="h-3.5 w-3.5 text-[#C59B76]" />
-                                  <span>
-                                    {copiedReplyId === booking.id
-                                      ? 'Odgovor kopiran!'
-                                      : 'Kopiraj odgovor'}
-                                  </span>
-                                </button>
-
-                                <a
-                                  href={buildGoogleCalendarUrl(booking)}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1.5 rounded-full border border-[#C59B76]/45 bg-[#FFFDF9] px-3.5 py-2 text-xs font-medium text-[#1F1D1B] transition-colors hover:bg-[#EFE6DD]"
-                                >
-                                  <CalendarPlus className="h-3.5 w-3.5 text-[#9B724E]" />
-                                  <span>Google Kalendar</span>
-                                </a>
-
-                                {normalizePhoneForWhatsApp(booking.phone) && (
-                                  <a
-                                    href={`https://wa.me/${normalizePhoneForWhatsApp(booking.phone)}?text=${encodeURIComponent(
-                                      `Zdravo ${booking.clientName.split(' ')[0]}, javljam se iz ${SALON_CONFIG.studioName} povodom termina ${formatDateReadable(booking.date)} u ${booking.time}.`
-                                    )}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1.5 rounded-full border border-[#3F7A54]/35 bg-[#F2F8F4] px-3.5 py-2 text-xs font-medium text-[#2A593B] transition-colors hover:bg-[#E4F1E8]"
-                                  >
-                                    <MessageCircle className="h-3.5 w-3.5" />
-                                    <span>WhatsApp</span>
-                                  </a>
-                                )}
-                              </div>
-
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  setConfirmDialog({
-                                    type: 'booking',
-                                    booking,
-                                  })
-                                }
-                                aria-label="Obriši zahtjev"
-                                title={
-                                  booking.status === 'confirmed' && booking.fromServer
-                                    ? 'Otkaži zahtjev i oslobodi termin u kalendaru'
-                                    : 'Obriši zahtjev'
-                                }
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#9D8E80] transition-colors hover:bg-[#B76E79]/15 hover:text-[#8C3D49] disabled:opacity-40 cursor-pointer"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </article>
                         );
-                      })
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Feedback Toast Banner */}
+                  <AnimatePresence>
+                    {actionFeedback && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        className="shrink-0 overflow-hidden bg-[#F2F8F4] border-b border-[#3F7A54]/25 px-4 sm:px-6"
+                      >
+                        <p className="py-2.5 text-xs font-medium text-[#2A593B]">
+                          {actionFeedback}
+                        </p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Scrollable Main Content */}
+                  <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                    {activeTab === 'overview' && (
+                      <OverviewTab
+                        bookings={mergedBookings}
+                        calendarEvents={calendarEvents}
+                        isLoading={isLoadingRemote}
+                        busyBookingId={busyBookingId}
+                        onConfirm={(b) => void handleConfirmBooking(b)}
+                        onReject={(b) => void handleRejectBooking(b)}
+                        onRequestDelete={(b) =>
+                          setConfirmDialog({ type: 'booking', booking: b })
+                        }
+                        onRequestReschedule={openRescheduleForBooking}
+                        onZoomPhoto={setZoomedPhoto}
+                        onGoToCalendarToday={() => setActiveTab('calendar')}
+                      />
+                    )}
+
+                    {activeTab === 'calendar' && (
+                      <CalendarTab
+                        calendarEvents={calendarEvents}
+                        studioSettings={studioSettings}
+                        isLoading={isLoadingRemote}
+                        busyEventId={busyEventId}
+                        prefillNewBooking={prefillNewBooking}
+                        onCreateManualBooking={handleCreateManualBooking}
+                        onBlockCalendar={handleBlockCalendar}
+                        onRequestDeleteEvent={(ev) =>
+                          setConfirmDialog({
+                            type: 'calendarEvent',
+                            event: ev,
+                          })
+                        }
+                        onRequestRescheduleEvent={openRescheduleForEvent}
+                      />
+                    )}
+
+                    {activeTab === 'clients' && (
+                      <ClientsTab
+                        clients={clients}
+                        isLoading={isLoadingRemote}
+                        onSaveNote={handleSaveClientNote}
+                        onQuickBookClient={(c) => {
+                          setPrefillNewBooking({
+                            name: c.name,
+                            phone: c.phone,
+                            email: c.email,
+                            nonce: Date.now(),
+                          });
+                          setActiveTab('calendar');
+                        }}
+                      />
+                    )}
+
+                    {activeTab === 'settings' && (
+                      <SettingsTab
+                        studioSettings={studioSettings}
+                        onSaveSettings={handleSaveSettings}
+                      />
                     )}
                   </div>
-                  )}
-                </div>
+
+                  {/* Mobile Native-Style Bottom Tab Navigation */}
+                  <nav
+                    aria-label="Navigacija Studio Panela"
+                    className="sm:hidden shrink-0 grid grid-cols-4 border-t border-[#C59B76]/25 bg-[#FFFDF9] px-1 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+                  >
+                    {navItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setActiveTab(item.id)}
+                          className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                            active ? 'text-[#1F1D1B]' : 'text-[#8C7F72]'
+                          }`}
+                        >
+                          <div
+                            className={`relative flex h-7 w-10 items-center justify-center rounded-full ${
+                              active ? 'bg-[#1F1D1B] text-[#DFC3A6]' : ''
+                            }`}
+                          >
+                            <Icon className="h-4 w-4" />
+                            {item.badge !== undefined && (
+                              <span className="absolute -top-1 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#B76E79] px-1 text-[9px] font-bold text-white">
+                                {item.badge}
+                              </span>
+                            )}
+                          </div>
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </nav>
+                </>
               )}
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* In-App Confirmation Dialog for Safe Deletion / Cancellation */}
+      {/* Reschedule Appointment Dialog */}
+      <AnimatePresence>
+        {rescheduleTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setRescheduleTarget(null)}
+            className="fixed inset-0 z-[108] flex items-center justify-center bg-[#0A0A0A]/75 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pomjeranje termina"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.94, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 6 }}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleRescheduleSubmit}
+              className="w-full max-w-sm rounded-[24px] border border-[#C59B76]/40 bg-[#FAF7F2] p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#EFE6DD] text-[#8E6A49]">
+                  <CalendarClock className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="font-serif text-xl font-medium text-[#1F1D1B] leading-tight">
+                    Pomjeri termin
+                  </h4>
+                  <p className="text-xs text-[#7A6D60] truncate">
+                    {rescheduleTarget.title}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] uppercase tracking-[0.14em] text-[#7A6D60] mb-1">
+                    Novi datum
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={reschedDate}
+                    onChange={(e) => setReschedDate(e.target.value)}
+                    className="w-full rounded-xl border border-[#C59B76]/35 bg-[#FFFDF9] px-3 py-2 text-xs text-[#1F1D1B]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] uppercase tracking-[0.14em] text-[#7A6D60] mb-1">
+                    Nova satnica
+                  </label>
+                  <select
+                    value={reschedTime}
+                    onChange={(e) => setReschedTime(e.target.value)}
+                    className="w-full rounded-xl border border-[#C59B76]/35 bg-[#FFFDF9] px-3 py-2 text-xs text-[#1F1D1B]"
+                  >
+                    {RESCHEDULE_TIME_OPTIONS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {rescheduleTarget.email && (
+                <label className="flex items-center gap-2 text-xs text-[#5E544B] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reschedNotify}
+                    onChange={(e) => setReschedNotify(e.target.checked)}
+                    className="rounded accent-[#1F1D1B]"
+                  />
+                  <span>Pošalji klijentkinji email obavještenje</span>
+                </label>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setRescheduleTarget(null)}
+                  className="rounded-full border border-[#C59B76]/35 bg-[#FFFDF9] px-4 py-2 text-xs font-medium text-[#5E544B] hover:bg-[#EFE6DD] cursor-pointer"
+                >
+                  Odustani
+                </button>
+                <button
+                  type="submit"
+                  disabled={isRescheduling}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#1F1D1B] px-4 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-[#312C28] disabled:opacity-50 cursor-pointer"
+                >
+                  {isRescheduling && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>Sačuvaj novo vrijeme</span>
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Safe Delete / Cancellation Confirmation Dialog */}
       <AnimatePresence>
         {confirmDialog && (
           <motion.div
@@ -1237,7 +1059,7 @@ export function AdminModal({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.22 }}
             onClick={() => setZoomedPhoto(null)}
-            className="fixed inset-0 z-[105] flex flex-col items-center justify-center bg-[#0A0A0A]/94 p-4 sm:p-8 backdrop-blur-xl"
+            className="fixed inset-0 z-[115] flex flex-col items-center justify-center bg-[#0A0A0A]/94 p-4 sm:p-8 backdrop-blur-xl"
             role="dialog"
             aria-modal="true"
             aria-label={`Uvećana slika inspiracije — ${zoomedPhoto.clientName}`}

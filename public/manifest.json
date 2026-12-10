@@ -1,0 +1,17 @@
+{
+  "name": "Nail Studio Dora — Trebinje",
+  "short_name": "Studio Dora",
+  "description": "Nail Studio Dora — Ljepota u detaljima. Zakazivanje termina i Studio Panel.",
+  "start_url": "/#admin",
+  "display": "standalone",
+  "background_color": "#0A0A0A",
+  "theme_color": "#141210",
+  "icons": [
+    {
+      "src": "/images/logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -23,8 +23,8 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { SALON_CONFIG, SERVICES, TIME_SLOTS } from '../data/salonData';
-import type { BookingRequest } from '../types/salon';
+import { SALON_CONFIG, SERVICES } from '../data/salonData';
+import type { BookingRequest, StudioSettings } from '../types/salon';
 import {
   buildBookingMessage,
   buildGoogleCalendarUrl,
@@ -50,6 +50,7 @@ interface BookingSectionProps {
   selectedServiceIds: string[];
   navSignal: BookingNavSignal;
   calendarRefreshNonce: number;
+  studioSettings: StudioSettings;
   onStepChange: (step: 1 | 2 | 3 | 4) => void;
   onToggleService: (serviceId: string) => void;
   onClearServices: () => void;
@@ -68,6 +69,7 @@ export function BookingSection({
   selectedServiceIds,
   navSignal,
   calendarRefreshNonce,
+  studioSettings,
   onStepChange,
   onToggleService,
   onClearServices,
@@ -208,20 +210,20 @@ export function BookingSection({
     for (let day = 1; day <= daysInMonth; day += 1) {
       const iso = toIsoDate(viewYear, viewMonth, day);
       const d = new Date(viewYear, viewMonth, day);
-      const isSunday = d.getDay() === 0;
+      const isNonWorking = !studioSettings.workingDays.includes(d.getDay());
       const isPast = iso < todayIso;
       const isToday = iso === todayIso;
       cells.push({
         iso,
         dayNumber: day,
         isPast,
-        isSunday,
+        isSunday: isNonWorking,
         isToday,
       });
     }
 
     return cells;
-  }, [viewYear, viewMonth, todayIso]);
+  }, [viewYear, viewMonth, todayIso, studioSettings.workingDays]);
 
   const canGoPrevMonth =
     viewYear > today.getFullYear() ||
@@ -759,13 +761,13 @@ export function BookingSection({
                               key={cell.iso}
                               type="button"
                               disabled={isDisabled}
-                              title={
-                                cell.isSunday
-                                  ? 'Nedjelja — neradni dan'
-                                  : cell.isPast
-                                    ? 'Prošli datum'
-                                    : formatDateReadable(cell.iso)
-                              }
+                                title={
+                                  cell.isSunday
+                                    ? 'Neradni dan'
+                                    : cell.isPast
+                                      ? 'Prošli datum'
+                                      : formatDateReadable(cell.iso)
+                                }
                               onClick={() => {
                                 setSelectedDate(cell.iso!);
                                 setSelectedTime('');
@@ -797,7 +799,7 @@ export function BookingSection({
                         </span>
                         <span className="inline-flex items-center gap-1.5">
                           <span className="h-2.5 w-2.5 rounded-full bg-[#F2DFE2] border border-[#B76E79]/40" />
-                          Nedjelja (neradni dan)
+                          Neradni dan
                         </span>
                       </div>
                     </div>
@@ -824,7 +826,7 @@ export function BookingSection({
                               )}
                             </div>
                             <div className="mt-4 grid grid-cols-2 gap-2.5">
-                              {TIME_SLOTS.map((slot) => {
+                              {studioSettings.timeSlots.map((slot) => {
                                 const isBookedLocally = confirmedSlotsForDate.has(slot);
                                 const isBookedCalendar = isSlotOverlappingBusy(
                                   slot,

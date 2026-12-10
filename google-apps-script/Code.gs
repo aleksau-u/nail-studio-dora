@@ -1,22 +1,31 @@
 /**
- * NAIL STUDIO DORA — Google Apps Script Backend
- * ==============================================
+ * NAIL STUDIO DORA — Google Apps Script Backend (BookingPulse Studio Engine)
+ * ==========================================================================
  * Funkcionalnosti:
- * 1. doPost(e): Prima zahtjev za termin sa sajta, čuva ga privremeno,
- *    šalje Teodori HTML mejl sa slikom inspiracije u prilogu i 1-click dugmadima
- *    "POTVRDI TERMIN I ZAKLJUČAJ" / "ODBIJ", i šalje klijentkinji potvrdu prijema.
+ * 1. doPost(e): Prima zahtjev za termin sa sajta, čuva ga u bazi, šalje Teodori
+ *    HTML mejl sa slikom inspiracije u prilogu i 1-click dugmadima, i šalje klijentkinji
+ *    potvrdu prijema.
  * 2. doGet(e):
- *    - ?action=busy&date=YYYY-MM-DD  -> Vraća JSON sa zauzetim terminima iz Google Kalendara za taj dan.
- *    - ?action=confirm&id=...&token=... -> Automatski upisuje termin u Google Kalendar (zaključava ga)
- *                                          i šalje klijentkinji email sa potvrdom termina.
- *    - ?action=reject&id=...&token=...  -> Odbija zahtjev i šalje klijentkinji ljubazan email.
+ *    - ?action=config                         -> Javna podešavanja (radni dani, satnice)
+ *    - ?action=busy&date=YYYY-MM-DD           -> Zauzeti intervali iz Google Kalendara
+ *    - ?action=verifyPin&pin=...              -> Provjera PIN koda
+ *    - ?action=list&pin=...                   -> Svi zahtjevi za termine
+ *    - ?action=events&pin=...                 -> Svi budući događaji iz Google Kalendara (90 dana)
+ *    - ?action=confirm&id=...&token=...       -> Potvrda + zaključavanje u Kalendaru + email klijentkinji
+ *    - ?action=reject&id=...&token=...        -> Odbijanje + oslobađanje ako je potvrđen + email
+ *    - ?action=delete&id=...&token=...&pin=.. -> Brisanje zahtjeva + uklanjanje iz Kalendara
+ *    - ?action=deleteEvent&eventId=...&pin=.. -> Brisanje bilo kog događaja iz Kalendara
+ *    - ?action=createBooking&pin=...          -> Ručno zakazivanje termina (Instagram / telefon) direktno iz dashboarda
+ *    - ?action=reschedule&pin=...             -> Pomjeranje termina na novi datum/satnicu + opcioni email
+ *    - ?action=block&pin=...                  -> Zatvaranje cijelog dana ili pauze u Kalendaru
+ *    - ?action=clients&pin=...                -> Baza klijentkinja (posjete, potrošnja, bilješke)
+ *    - ?action=saveClientNote&pin=...         -> Čuvanje lične bilješke o klijentkinji
+ *    - ?action=saveSettings&pin=...           -> Čuvanje radnih dana, satnica i PIN koda
  *
  * UPUTSTVO ZA OBJAVLJIVANJE:
  * 1. Zalijepite ovaj kod u Google Apps Script (Code.gs) i sačuvajte (Ctrl+S).
  * 2. Kliknite: Deploy -> Manage deployments -> ikonica olovke (Edit)
- *    -> Version: "New version" -> Deploy (tako URL ostaje ISTI!).
- * 3. Provjerite da je Execute as: "Me" i Who has access: "Anyone".
- * 4. Pri prvom pokretanju odobrite dozvole za Gmail i Google Calendar.
+ *    -> Version: "New version" -> Deploy (URL ostaje ISTI!).
  */
 
 var SALON_EMAIL = 'nailstudiodora.tb@gmail.com';
@@ -26,11 +35,47 @@ var SALON_ADDRESS = 'Dobrovoljačka 6, Trebinje';
 var SALON_PHONE = '+387 66 257 621';
 var SALON_WHATSAPP = '38766257621';
 var TIMEZONE = 'Europe/Sarajevo';
-var ADMIN_PIN = '1234';
+var DEFAULT_ADMIN_PIN = '1234';
 
-/**
- * Prima POST zahtjev sa sajta (novi zahtjev za termin)
- */
+var DEFAULT_WORKING_DAYS = [1, 2, 3, 4, 5, 6]; // Pon–Sub (0 = Nedjelja)
+var DEFAULT_TIME_SLOTS = ['09:00', '10:30', '12:00', '14:00', '15:30', '17:00', '18:30'];
+
+/* ==================== SETTINGS & PIN ==================== */
+
+function getStudioSettings_() {
+  var props = PropertiesService.getScriptProperties();
+  var raw = props.getProperty('studio_settings');
+  var defaults = {
+    workingDays: DEFAULT_WORKING_DAYS.slice(),
+    timeSlots: DEFAULT_TIME_SLOTS.slice(),
+    adminPin: DEFAULT_ADMIN_PIN
+  };
+  if (!raw) return defaults;
+  try {
+    var parsed = JSON.parse(raw);
+    return {
+      workingDays: Array.isArray(parsed.workingDays) && parsed.workingDays.length > 0
+        ? parsed.workingDays.map(Number)
+        : defaults.workingDays,
+      timeSlots: Array.isArray(parsed.timeSlots) && parsed.timeSlots.length > 0
+        ? parsed.timeSlots.map(String)
+        : defaults.timeSlots,
+      adminPin: parsed.adminPin && /^\d{4}$/.test(String(parsed.adminPin))
+        ? String(parsed.adminPin)
+        : defaults.adminPin
+    };
+  } catch (ignore) {
+    return defaults;
+  }
+}
+
+function isPinValid_(pin) {
+  var settings = getStudioSettings_();
+  return String(pin || '').trim() === settings.adminPin;
+}
+
+/* ==================== POST: NOVI ZAHTJEV SA SAJTA ==================== */
+
 function doPost(e) {
   try {
     var raw = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
@@ -43,6 +88,7 @@ function doPost(e) {
       id: bookingId,
       token: token,
       status: 'pending',
+      source: 'web',
       sifra: data.sifra || ('DORA-' + Math.floor(1000 + Math.random() * 9000)),
       ime: String(data.ime || '').trim(),
       telefon: String(data.telefon || '').trim(),
@@ -58,7 +104,6 @@ function doPost(e) {
       createdAt: new Date().toISOString()
     };
 
-    // Sačuvaj zahtjev bez slike u ScriptProperties (slika ide direktno kao prilog u mejlu)
     var props = PropertiesService.getScriptProperties();
     props.setProperty(bookingId, JSON.stringify(record));
     cleanupOldProperties_(props);
@@ -67,7 +112,6 @@ function doPost(e) {
     var confirmUrl = scriptUrl + '?action=confirm&id=' + encodeURIComponent(bookingId) + '&token=' + encodeURIComponent(token);
     var rejectUrl = scriptUrl + '?action=reject&id=' + encodeURIComponent(bookingId) + '&token=' + encodeURIComponent(token);
 
-    // Pripremi prilog ako je klijentkinja dodala sliku inspiracije
     var attachments = [];
     if (data.slikaBase64 && String(data.slikaBase64).length > 50) {
       try {
@@ -87,7 +131,7 @@ function doPost(e) {
       }
     }
 
-    // 1. Pošalji mejl Teodori sa dugmadima POTVRDI / ODBIJ
+    // 1. Pošalji mejl Teodori
     var ownerHtml = buildOwnerEmailHtml_(record, confirmUrl, rejectUrl, attachments.length > 0);
     MailApp.sendEmail({
       to: SALON_EMAIL,
@@ -97,7 +141,7 @@ function doPost(e) {
       name: SALON_NAME
     });
 
-    // 2. Pošalji mejl klijentkinji da je zahtjev primljen (čeka potvrdu)
+    // 2. Pošalji mejl klijentkinji da je zahtjev primljen
     if (record.email && record.email.indexOf('@') !== -1) {
       var clientPendingHtml = buildClientPendingEmailHtml_(record);
       MailApp.sendEmail({
@@ -116,15 +160,25 @@ function doPost(e) {
   }
 }
 
-/**
- * GET zahtjevi:
- * - ?action=busy&date=YYYY-MM-DD       -> Zauzeti termini iz Google Kalendara
- * - ?action=confirm&id=...&token=...   -> Potvrda + zaključavanje u Google Kalendaru + email klijentkinji
- * - ?action=reject&id=...&token=...    -> Odbijanje + email klijentkinji
- */
+/* ==================== GET ROUTER ==================== */
+
 function doGet(e) {
   var params = (e && e.parameter) ? e.parameter : {};
   var action = params.action || '';
+
+  if (action === 'config') {
+    var cfg = getStudioSettings_();
+    return jsonResponse_({
+      status: 'ok',
+      workingDays: cfg.workingDays,
+      timeSlots: cfg.timeSlots
+    });
+  }
+
+  if (action === 'verifyPin') {
+    var valid = isPinValid_(params.pin || '');
+    return jsonResponse_({ status: valid ? 'ok' : 'error', valid: valid });
+  }
 
   if (action === 'busy') {
     return handleGetBusy_(params.date || '');
@@ -132,6 +186,10 @@ function doGet(e) {
 
   if (action === 'list') {
     return handleListBookings_(params.pin || '');
+  }
+
+  if (action === 'events') {
+    return handleListCalendarEvents_(params.pin || '');
   }
 
   if (action === 'confirm') {
@@ -146,24 +204,39 @@ function doGet(e) {
     return handleDeleteBooking_(params.id || '', params.token || '', params.pin || '');
   }
 
+  if (action === 'deleteEvent') {
+    return handleDeleteCalendarEvent_(params.eventId || '', params.pin || '');
+  }
+
+  if (action === 'createBooking') {
+    return handleCreateManualBooking_(params);
+  }
+
+  if (action === 'reschedule') {
+    return handleReschedule_(params);
+  }
+
   if (action === 'block') {
     return handleBlockCalendar_(params);
   }
 
-  if (action === 'events') {
-    return handleListCalendarEvents_(params.pin || '');
+  if (action === 'clients') {
+    return handleListClients_(params.pin || '');
   }
 
-  if (action === 'deleteEvent') {
-    return handleDeleteCalendarEvent_(params.eventId || '', params.pin || '');
+  if (action === 'saveClientNote') {
+    return handleSaveClientNote_(params);
+  }
+
+  if (action === 'saveSettings') {
+    return handleSaveSettings_(params);
   }
 
   return jsonResponse_({ status: 'ok', service: SALON_NAME });
 }
 
-/**
- * Čita zauzete događaje iz Teodorinog Google Kalendara za traženi dan (YYYY-MM-DD)
- */
+/* ==================== PUBLIC BUSY SLOTS ==================== */
+
 function handleGetBusy_(isoDate) {
   try {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
@@ -200,44 +273,26 @@ function handleGetBusy_(isoDate) {
   }
 }
 
-/**
- * Vraća sve sačuvane zahtjeve za Admin panel unutar aplikacije
- */
+/* ==================== ADMIN: ZAHTJEVI ==================== */
+
 function handleListBookings_(pin) {
-  if (String(pin) !== ADMIN_PIN) {
+  if (!isPinValid_(pin)) {
     return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
   }
 
   try {
-    var props = PropertiesService.getScriptProperties();
-    var all = props.getProperties();
-    var items = [];
-
-    var keys = Object.keys(all);
-    for (var i = 0; i < keys.length; i++) {
-      if (keys[i].indexOf('req_') !== 0) continue;
-      try {
-        var parsed = JSON.parse(all[keys[i]]);
-        items.push(parsed);
-      } catch (ignore) {}
-    }
-
+    var items = readAllBookingRecords_();
     items.sort(function(a, b) {
       var ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       var tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return tb - ta;
     });
-
     return jsonResponse_({ status: 'ok', bookings: items });
   } catch (err) {
     return jsonResponse_({ status: 'error', bookings: [], message: String(err) });
   }
 }
 
-/**
- * Potvrđuje zahtjev, upisuje događaj u Google Kalendar (čime se satnica zaključava na sajtu)
- * i šalje automatski potvrdni email klijentkinji.
- */
 function handleConfirmBooking_(bookingId, token, format) {
   var isJson = format === 'json';
   var props = PropertiesService.getScriptProperties();
@@ -266,33 +321,14 @@ function handleConfirmBooking_(bookingId, token, format) {
         );
   }
 
-  // Izračunaj tačan početak i kraj termina
   var startEnd = parseStartEnd_(record);
   var calendar = CalendarApp.getDefaultCalendar();
+  var createdEvent = createSalonCalendarEvent_(calendar, record, startEnd.start, startEnd.end);
 
-  // Kreiraj događaj u Google Kalendaru (automatski zaključava termin na sajtu!)
-  var eventTitle = '💅 ' + record.ime + ' — ' + record.usluge;
-  var eventDesc = [
-    'Šifra zahtjeva: #' + record.sifra,
-    'Klijent: ' + record.ime,
-    'Telefon: ' + record.telefon,
-    'Email: ' + record.email,
-    'Usluge: ' + record.usluge,
-    'Cijena: ' + record.cijena,
-    record.napomena ? 'Napomena: ' + record.napomena : ''
-  ].filter(Boolean).join('\n');
-
-  var createdEvent = calendar.createEvent(eventTitle, startEnd.start, startEnd.end, {
-    location: SALON_ADDRESS,
-    description: eventDesc
-  });
-
-  // Ažuriraj status i sačuvaj ID događaja radi eventualnog brisanja
   record.status = 'confirmed';
   record.calendarEventId = createdEvent.getId();
   props.setProperty(bookingId, JSON.stringify(record));
 
-  // Automatski pošalji klijentkinji email sa potvrdom termina
   if (record.email && record.email.indexOf('@') !== -1) {
     var gcalLink = buildGcalRenderLink_(record);
     var confirmedHtml = buildClientConfirmedEmailHtml_(record, gcalLink);
@@ -316,9 +352,6 @@ function handleConfirmBooking_(bookingId, token, format) {
   );
 }
 
-/**
- * Odbija zahtjev i automatski šalje klijentkinji ljubazan email
- */
 function handleRejectBooking_(bookingId, token, format) {
   var isJson = format === 'json';
   var props = PropertiesService.getScriptProperties();
@@ -378,11 +411,8 @@ function handleRejectBooking_(bookingId, token, format) {
   );
 }
 
-/**
- * Briše zahtjev iz arhive (i uklanja događaj iz Google Kalendara ako je bio potvrđen)
- */
 function handleDeleteBooking_(bookingId, token, pin) {
-  if (String(pin) !== ADMIN_PIN) {
+  if (!isPinValid_(pin)) {
     return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
   }
 
@@ -398,44 +428,252 @@ function handleDeleteBooking_(bookingId, token, pin) {
   }
 
   removeMatchingCalendarEvent_(record);
-
   props.deleteProperty(bookingId);
   return jsonResponse_({ status: 'ok', deleted: true });
 }
 
-/**
- * Vraća sve buduće događaje iz Google Kalendara (narednih 60 dana) za tab "Raspored"
- */
+/* ==================== ADMIN: RUČNO ZAKAZIVANJE (+ NOVI TERMIN) ==================== */
+
+function handleCreateManualBooking_(params) {
+  if (!isPinValid_(params.pin || '')) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  var isoDate = String(params.date || '').trim();
+  var startTimeStr = String(params.time || '10:00').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan datum.' });
+  }
+
+  var durationMin = Math.max(Number(params.durationMin || 60), 15);
+  var priceKm = Number(params.priceKm || 0);
+  var clientName = String(params.name || 'Klijentkinja').trim();
+  var phone = String(params.phone || '').trim();
+  var email = String(params.email || '').trim();
+  var services = String(params.services || 'Tretman').trim();
+  var note = String(params.note || '').trim();
+  var sendEmail = params.sendEmail === '1';
+
+  var dp = isoDate.split('-').map(Number);
+  var tp = startTimeStr.split(':').map(Number);
+  var startDt = new Date(dp[0], dp[1] - 1, dp[2], tp[0] || 10, tp[1] || 0, 0);
+  var endDt = new Date(startDt.getTime() + durationMin * 60 * 1000);
+
+  var bookingId = 'req_' + Date.now() + '_' + Math.floor(1000 + Math.random() * 9000);
+  var token = Utilities.getUuid().replace(/-/g, '');
+  var sifra = 'DORA-' + Math.floor(1000 + Math.random() * 9000);
+  var displayDate = pad2_(dp[2]) + '.' + pad2_(dp[1]) + '.' + dp[0] + '.';
+  var gcalDates = formatCompactDate_(startDt) + '/' + formatCompactDate_(endDt);
+
+  var record = {
+    id: bookingId,
+    token: token,
+    status: 'confirmed',
+    source: 'manual',
+    sifra: sifra,
+    ime: clientName,
+    telefon: phone,
+    email: email,
+    usluge: services,
+    cijena: priceKm + ' KM',
+    datum: displayDate,
+    isoDatum: isoDate,
+    satnica: startTimeStr,
+    trajanjeMin: durationMin,
+    napomena: note,
+    gcalDates: gcalDates,
+    createdAt: new Date().toISOString()
+  };
+
+  var calendar = CalendarApp.getDefaultCalendar();
+  var createdEvent = createSalonCalendarEvent_(calendar, record, startDt, endDt);
+  record.calendarEventId = createdEvent.getId();
+
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty(bookingId, JSON.stringify(record));
+  cleanupOldProperties_(props);
+
+  if (sendEmail && email && email.indexOf('@') !== -1) {
+    try {
+      var gcalLink = buildGcalRenderLink_(record);
+      MailApp.sendEmail({
+        to: email,
+        subject: 'Termin zakazan! ✨ — ' + SALON_NAME + ' (' + displayDate + ' u ' + startTimeStr + ')',
+        htmlBody: buildClientConfirmedEmailHtml_(record, gcalLink),
+        name: SALON_NAME,
+        replyTo: SALON_EMAIL
+      });
+    } catch (ignore) {}
+  }
+
+  return jsonResponse_({ status: 'ok', booking: record });
+}
+
+/* ==================== ADMIN: POMJERANJE TERMINA (RESCHEDULE) ==================== */
+
+function handleReschedule_(params) {
+  if (!isPinValid_(params.pin || '')) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  var newIsoDate = String(params.newDate || '').trim();
+  var newTime = String(params.newTime || '').trim();
+  var notifyClient = params.notify === '1';
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(newIsoDate) || !/^\d{2}:\d{2}$/.test(newTime)) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan novi datum ili satnica.' });
+  }
+
+  var dp = newIsoDate.split('-').map(Number);
+  var tp = newTime.split(':').map(Number);
+  var newStart = new Date(dp[0], dp[1] - 1, dp[2], tp[0], tp[1], 0);
+  var newDisplayDate = pad2_(dp[2]) + '.' + pad2_(dp[1]) + '.' + dp[0] + '.';
+
+  var bookingId = String(params.bookingId || '').trim();
+  var eventId = String(params.eventId || '').trim();
+  var calendar = CalendarApp.getDefaultCalendar();
+  var props = PropertiesService.getScriptProperties();
+
+  // Pronađi povezani record ako postoji
+  var record = null;
+  if (bookingId) {
+    var raw = props.getProperty(bookingId);
+    if (raw) record = JSON.parse(raw);
+  }
+  if (!record && eventId) {
+    var all = props.getProperties();
+    var keys = Object.keys(all);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf('req_') !== 0) continue;
+      try {
+        var r = JSON.parse(all[keys[i]]);
+        if (r.calendarEventId === eventId) {
+          record = r;
+          bookingId = keys[i];
+          break;
+        }
+      } catch (ignore) {}
+    }
+  }
+
+  if (record) {
+    var oldDatum = record.datum;
+    var oldSatnica = record.satnica;
+    var durationMin = Math.max(Number(record.trajanjeMin || 60), 15);
+    var newEnd = new Date(newStart.getTime() + durationMin * 60 * 1000);
+
+    record.isoDatum = newIsoDate;
+    record.datum = newDisplayDate;
+    record.satnica = newTime;
+    record.gcalDates = formatCompactDate_(newStart) + '/' + formatCompactDate_(newEnd);
+
+    // Ažuriraj ili ponovo kreiraj događaj u Google Kalendaru
+    var updatedEvent = null;
+    if (record.calendarEventId) {
+      try {
+        var existingEv = calendar.getEventById(record.calendarEventId);
+        if (existingEv) {
+          existingEv.setTime(newStart, newEnd);
+          updatedEvent = existingEv;
+        }
+      } catch (ignore) {}
+    }
+    if (!updatedEvent) {
+      removeMatchingCalendarEvent_(record);
+      updatedEvent = createSalonCalendarEvent_(calendar, record, newStart, newEnd);
+      record.calendarEventId = updatedEvent.getId();
+    }
+
+    props.setProperty(bookingId, JSON.stringify(record));
+
+    if (notifyClient && record.email && record.email.indexOf('@') !== -1) {
+      try {
+        var gcalLink = buildGcalRenderLink_(record);
+        MailApp.sendEmail({
+          to: record.email,
+          subject: 'Promjena termina — ' + SALON_NAME + ' (' + newDisplayDate + ' u ' + newTime + ')',
+          htmlBody: buildClientRescheduledEmailHtml_(record, oldDatum, oldSatnica, gcalLink),
+          name: SALON_NAME,
+          replyTo: SALON_EMAIL
+        });
+      } catch (ignore) {}
+    }
+
+    return jsonResponse_({ status: 'ok', booking: record });
+  }
+
+  // Ako je čisti Google Calendar događaj bez povezanog req_* zapisa
+  if (eventId) {
+    try {
+      var calEv = calendar.getEventById(eventId);
+      if (!calEv) {
+        return jsonResponse_({ status: 'error', message: 'Događaj nije pronađen.' });
+      }
+      var durMs = calEv.isAllDayEvent()
+        ? 60 * 60 * 1000
+        : Math.max(calEv.getEndTime().getTime() - calEv.getStartTime().getTime(), 30 * 60 * 1000);
+      calEv.setTime(newStart, new Date(newStart.getTime() + durMs));
+      return jsonResponse_({ status: 'ok', rescheduledEventId: eventId });
+    } catch (err) {
+      return jsonResponse_({ status: 'error', message: String(err) });
+    }
+  }
+
+  return jsonResponse_({ status: 'error', message: 'Termin nije pronađen.' });
+}
+
+/* ==================== ADMIN: KALENDAR DOGAĐAJI & BLOKIRANJE ==================== */
+
 function handleListCalendarEvents_(pin) {
-  if (String(pin) !== ADMIN_PIN) {
+  if (!isPinValid_(pin)) {
     return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
   }
 
   try {
     var now = new Date();
     var start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-    var end = new Date(start.getTime() + 60 * 24 * 60 * 60 * 1000);
+    var end = new Date(start.getTime() + 90 * 24 * 60 * 60 * 1000);
 
     var calendar = CalendarApp.getDefaultCalendar();
     var events = calendar.getEvents(start, end);
-    var list = [];
+    var records = readAllBookingRecords_();
+    var byEventId = {};
+    var byCode = {};
+    for (var j = 0; j < records.length; j++) {
+      if (records[j].calendarEventId) byEventId[records[j].calendarEventId] = records[j];
+      if (records[j].sifra) byCode[records[j].sifra] = records[j];
+    }
 
+    var list = [];
     for (var i = 0; i < events.length; i++) {
       var ev = events[i];
       var isAllDay = ev.isAllDayEvent();
       var startTime = isAllDay ? ev.getAllDayStartDate() : ev.getStartTime();
       var endTime = isAllDay ? ev.getAllDayEndDate() : ev.getEndTime();
       var desc = ev.getDescription() || '';
+      var evId = ev.getId();
+
+      var linked = byEventId[evId] || null;
+      if (!linked) {
+        var codeMatch = desc.match(/#(DORA-\d+)/);
+        if (codeMatch && byCode[codeMatch[1]]) linked = byCode[codeMatch[1]];
+      }
 
       list.push({
-        id: ev.getId(),
+        id: evId,
+        bookingId: linked ? linked.id : '',
+        clientName: linked ? linked.ime : '',
+        phone: linked ? linked.telefon : '',
+        email: linked ? linked.email : '',
+        services: linked ? linked.usluge : '',
+        price: linked ? linked.cijena : '',
         title: ev.getTitle() || 'Zauzeto',
         date: Utilities.formatDate(startTime, TIMEZONE, 'yyyy-MM-dd'),
         start: isAllDay ? '' : Utilities.formatDate(startTime, TIMEZONE, 'HH:mm'),
         end: isAllDay ? '' : Utilities.formatDate(endTime, TIMEZONE, 'HH:mm'),
         allDay: isAllDay,
         description: desc,
-        isSalonBooking: desc.indexOf('Šifra zahtjeva:') !== -1
+        isSalonBooking: Boolean(linked) || desc.indexOf('Šifra zahtjeva:') !== -1
       });
     }
 
@@ -446,12 +684,8 @@ function handleListCalendarEvents_(pin) {
   }
 }
 
-/**
- * Briše konkretan događaj iz Google Kalendara (oslobađa termin na sajtu)
- * i uklanja povezani zahtjev iz evidencije ako postoji.
- */
 function handleDeleteCalendarEvent_(eventId, pin) {
-  if (String(pin) !== ADMIN_PIN) {
+  if (!isPinValid_(pin)) {
     return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
   }
   if (!eventId) {
@@ -468,7 +702,6 @@ function handleDeleteCalendarEvent_(eventId, pin) {
       ev.deleteEvent();
     }
 
-    // Uskladi i sačuvane zahtjeve u ScriptProperties da ne ostanu kao "Potvrđeno"
     var props = PropertiesService.getScriptProperties();
     var all = props.getProperties();
     var keys = Object.keys(all);
@@ -491,9 +724,217 @@ function handleDeleteCalendarEvent_(eventId, pin) {
   }
 }
 
-/**
- * Briše događaj iz Google Kalendara za dati zahtjev (preko ID-a ili fallback pretragom po šifri/terminu)
- */
+function handleBlockCalendar_(params) {
+  if (!isPinValid_(params.pin || '')) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  var isoDate = String(params.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan datum.' });
+  }
+
+  var parts = isoDate.split('-').map(Number);
+  var title = String(params.title || 'Zauzeto').trim();
+  var calendar = CalendarApp.getDefaultCalendar();
+
+  if (params.allDay === '1') {
+    var dayDate = new Date(parts[0], parts[1] - 1, parts[2]);
+    calendar.createAllDayEvent('🚫 ' + title, dayDate);
+    return jsonResponse_({ status: 'ok', blocked: 'allDay', date: isoDate });
+  }
+
+  var sp = String(params.start || '09:00').split(':').map(Number);
+  var ep = String(params.end || '10:30').split(':').map(Number);
+  var startDt = new Date(parts[0], parts[1] - 1, parts[2], sp[0], sp[1], 0);
+  var endDt = new Date(parts[0], parts[1] - 1, parts[2], ep[0], ep[1], 0);
+  if (endDt.getTime() <= startDt.getTime()) {
+    endDt = new Date(startDt.getTime() + 90 * 60 * 1000);
+  }
+
+  calendar.createEvent('⛔ ' + title, startDt, endDt, { location: SALON_ADDRESS });
+  return jsonResponse_({ status: 'ok', blocked: 'slot', date: isoDate });
+}
+
+/* ==================== ADMIN: BAZA KLIJENTKINJA (CRM) ==================== */
+
+function handleListClients_(pin) {
+  if (!isPinValid_(pin)) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var all = props.getProperties();
+    var notesByKey = {};
+    var keys = Object.keys(all);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf('client_note_') === 0) {
+        notesByKey[keys[i].replace('client_note_', '')] = all[keys[i]];
+      }
+    }
+
+    var records = readAllBookingRecords_();
+    var map = {};
+
+    for (var j = 0; j < records.length; j++) {
+      var r = records[j];
+      var cKey = buildClientKey_(r.telefon, r.email, r.ime);
+      if (!cKey) continue;
+
+      if (!map[cKey]) {
+        map[cKey] = {
+          key: cKey,
+          name: r.ime || 'Klijentkinja',
+          phone: r.telefon || '',
+          email: r.email || '',
+          note: notesByKey[cKey] || '',
+          totalBookings: 0,
+          confirmedVisits: 0,
+          totalSpentKm: 0,
+          lastDate: '',
+          lastService: '',
+          history: []
+        };
+      }
+
+      var c = map[cKey];
+      if (!c.phone && r.telefon) c.phone = r.telefon;
+      if (!c.email && r.email) c.email = r.email;
+      c.totalBookings += 1;
+
+      var priceNum = extractPriceKm_(r.cijena);
+      if (r.status === 'confirmed') {
+        c.confirmedVisits += 1;
+        c.totalSpentKm += priceNum;
+      }
+
+      var iso = r.isoDatum || displayDateToIso_(r.datum);
+      if (!c.lastDate || iso > c.lastDate) {
+        c.lastDate = iso;
+        c.lastService = r.usluge || '';
+      }
+
+      c.history.push({
+        id: r.id,
+        date: iso,
+        time: r.satnica || '',
+        services: r.usluge || '',
+        priceKm: priceNum,
+        status: r.status || 'pending'
+      });
+    }
+
+    var clients = Object.keys(map).map(function(k) {
+      map[k].history.sort(function(a, b) {
+        return (b.date + b.time).localeCompare(a.date + a.time);
+      });
+      return map[k];
+    });
+
+    clients.sort(function(a, b) {
+      return (b.lastDate || '').localeCompare(a.lastDate || '');
+    });
+
+    return jsonResponse_({ status: 'ok', clients: clients });
+  } catch (err) {
+    return jsonResponse_({ status: 'error', clients: [], message: String(err) });
+  }
+}
+
+function handleSaveClientNote_(params) {
+  if (!isPinValid_(params.pin || '')) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+  var key = String(params.key || '').replace(/[^a-zA-Z0-9_@.-]/g, '').slice(0, 80);
+  if (!key) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan ključ klijenta.' });
+  }
+  var note = String(params.note || '').trim().slice(0, 600);
+  var props = PropertiesService.getScriptProperties();
+  if (note) {
+    props.setProperty('client_note_' + key, note);
+  } else {
+    props.deleteProperty('client_note_' + key);
+  }
+  return jsonResponse_({ status: 'ok', key: key, note: note });
+}
+
+/* ==================== ADMIN: PODEŠAVANJA SALONA ==================== */
+
+function handleSaveSettings_(params) {
+  if (!isPinValid_(params.pin || '')) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  var current = getStudioSettings_();
+
+  if (params.workingDays) {
+    var days = String(params.workingDays)
+      .split(',')
+      .map(Number)
+      .filter(function(d) { return !isNaN(d) && d >= 0 && d <= 6; });
+    if (days.length > 0) current.workingDays = days;
+  }
+
+  if (params.timeSlots) {
+    var slots = String(params.timeSlots)
+      .split(',')
+      .map(function(s) { return s.trim(); })
+      .filter(function(s) { return /^\d{2}:\d{2}$/.test(s); });
+    if (slots.length > 0) {
+      slots.sort();
+      current.timeSlots = slots;
+    }
+  }
+
+  if (params.newPin && /^\d{4}$/.test(String(params.newPin).trim())) {
+    current.adminPin = String(params.newPin).trim();
+  }
+
+  PropertiesService.getScriptProperties().setProperty('studio_settings', JSON.stringify(current));
+  return jsonResponse_({
+    status: 'ok',
+    workingDays: current.workingDays,
+    timeSlots: current.timeSlots,
+    pinChanged: Boolean(params.newPin && /^\d{4}$/.test(String(params.newPin).trim()))
+  });
+}
+
+/* ==================== POMOĆNE FUNKCIJE ==================== */
+
+function readAllBookingRecords_() {
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties();
+  var items = [];
+  var keys = Object.keys(all);
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf('req_') !== 0) continue;
+    try {
+      items.push(JSON.parse(all[keys[i]]));
+    } catch (ignore) {}
+  }
+  return items;
+}
+
+function createSalonCalendarEvent_(calendar, record, startDt, endDt) {
+  var eventTitle = '💅 ' + record.ime + ' — ' + record.usluge;
+  var eventDesc = [
+    'Šifra zahtjeva: #' + record.sifra,
+    'Klijent: ' + record.ime,
+    record.telefon ? 'Telefon: ' + record.telefon : '',
+    record.email ? 'Email: ' + record.email : '',
+    'Usluge: ' + record.usluge,
+    record.cijena ? 'Cijena: ' + record.cijena : '',
+    record.napomena ? 'Napomena: ' + record.napomena : ''
+  ].filter(Boolean).join('\n');
+
+  return calendar.createEvent(eventTitle, startDt, endDt, {
+    location: SALON_ADDRESS,
+    description: eventDesc
+  });
+}
+
 function removeMatchingCalendarEvent_(record) {
   try {
     var calendar = CalendarApp.getDefaultCalendar();
@@ -505,7 +946,6 @@ function removeMatchingCalendarEvent_(record) {
       }
     }
 
-    // Fallback za starije potvrđene termine bez sačuvanog calendarEventId
     var startEnd = parseStartEnd_(record);
     var dayStart = new Date(startEnd.start.getFullYear(), startEnd.start.getMonth(), startEnd.start.getDate(), 0, 0, 0);
     var dayEnd = new Date(startEnd.start.getFullYear(), startEnd.start.getMonth(), startEnd.start.getDate(), 23, 59, 59);
@@ -529,45 +969,41 @@ function removeMatchingCalendarEvent_(record) {
   } catch (ignore) {}
 }
 
-/**
- * Ručno zaključava satnicu ili cijeli dan u Google Kalendaru direktno iz Admin panela
- */
-function handleBlockCalendar_(params) {
-  if (String(params.pin || '') !== ADMIN_PIN) {
-    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
-  }
-
-  var isoDate = String(params.date || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
-    return jsonResponse_({ status: 'error', message: 'Neispravan datum.' });
-  }
-
-  var parts = isoDate.split('-').map(Number);
-  var title = String(params.title || 'Zauzeto (ručni unos)').trim();
-  var calendar = CalendarApp.getDefaultCalendar();
-
-  if (params.allDay === '1') {
-    var dayDate = new Date(parts[0], parts[1] - 1, parts[2]);
-    calendar.createAllDayEvent('🚫 ' + title, dayDate);
-    return jsonResponse_({ status: 'ok', blocked: 'allDay', date: isoDate });
-  }
-
-  var sp = String(params.start || '09:00').split(':').map(Number);
-  var ep = String(params.end || '10:30').split(':').map(Number);
-  var startDt = new Date(parts[0], parts[1] - 1, parts[2], sp[0], sp[1], 0);
-  var endDt = new Date(parts[0], parts[1] - 1, parts[2], ep[0], ep[1], 0);
-  if (endDt.getTime() <= startDt.getTime()) {
-    endDt = new Date(startDt.getTime() + 90 * 60 * 1000);
-  }
-
-  calendar.createEvent('💅 ' + title, startDt, endDt, { location: SALON_ADDRESS });
-  return jsonResponse_({ status: 'ok', blocked: 'slot', date: isoDate });
+function buildClientKey_(phone, email, name) {
+  var normPhone = normalizeWhatsAppPhone_(phone);
+  if (normPhone && normPhone.length >= 6) return 'p_' + normPhone;
+  var normEmail = String(email || '').trim().toLowerCase();
+  if (normEmail && normEmail.indexOf('@') !== -1) return 'e_' + normEmail;
+  var normName = String(name || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  return normName ? 'n_' + normName : '';
 }
 
-/* ==================== POMOĆNE FUNKCIJE ==================== */
+function extractPriceKm_(cijenaStr) {
+  var m = String(cijenaStr || '').match(/\d+/);
+  return m ? Number(m[0]) : 0;
+}
+
+function displayDateToIso_(datum) {
+  var m = String(datum || '').match(/(\d{2})\.(\d{2})\.(\d{4})/);
+  if (!m) return '';
+  return m[3] + '-' + m[2] + '-' + m[1];
+}
+
+function pad2_(n) {
+  return (n < 10 ? '0' : '') + n;
+}
+
+function formatCompactDate_(dt) {
+  return dt.getFullYear()
+    + pad2_(dt.getMonth() + 1)
+    + pad2_(dt.getDate())
+    + 'T'
+    + pad2_(dt.getHours())
+    + pad2_(dt.getMinutes())
+    + '00';
+}
 
 function parseStartEnd_(record) {
-  // Pokušaj prvo iz gcalDates (YYYYMMDDTHHMMSS/YYYYMMDDTHHMMSS)
   if (record.gcalDates && record.gcalDates.indexOf('/') !== -1) {
     var pair = record.gcalDates.split('/');
     var s = parseCompactIso_(pair[0]);
@@ -575,7 +1011,6 @@ function parseStartEnd_(record) {
     if (s && e) return { start: s, end: e };
   }
 
-  // Fallback preko isoDatum (YYYY-MM-DD) ili datum (DD.MM.YYYY.) + satnica
   var year, month, day;
   if (record.isoDatum && /^\d{4}-\d{2}-\d{2}$/.test(record.isoDatum)) {
     var p = record.isoDatum.split('-').map(Number);
@@ -609,11 +1044,10 @@ function buildGcalRenderLink_(record) {
 function cleanupOldProperties_(props) {
   try {
     var all = props.getProperties();
-    var keys = Object.keys(all);
-    if (keys.length <= 80) return;
-    var cutoff = Date.now() - 1000 * 60 * 60 * 24 * 30; // 30 dana
+    var keys = Object.keys(all).filter(function(k) { return k.indexOf('req_') === 0; });
+    if (keys.length <= 350) return;
+    var cutoff = Date.now() - 1000 * 60 * 60 * 24 * 180; // čuva istoriju 6 mjeseci
     for (var i = 0; i < keys.length; i++) {
-      if (keys[i].indexOf('req_') !== 0) continue;
       try {
         var item = JSON.parse(all[keys[i]]);
         if (item.createdAt && new Date(item.createdAt).getTime() < cutoff) {
@@ -718,6 +1152,25 @@ function buildClientConfirmedEmailHtml_(r, gcalLink) {
     + '<a href="' + gcalLink + '" style="display:inline-block;padding:13px 24px;background:#1F1D1B;color:#FAF7F2;text-decoration:none;border-radius:999px;font-size:13px;font-weight:600;">Dodaj u svoj Google Kalendar</a>'
     + '</div>'
     + '<p style="font-size:12px;color:#7D7064;text-align:center;">U slučaju potrebe za pomjeranjem termina, javi nam se na vrijeme na ' + SALON_PHONE + '.</p>'
+    + '</div></div>';
+}
+
+function buildClientRescheduledEmailHtml_(r, oldDatum, oldSatnica, gcalLink) {
+  return '<div style="background:#FAF7F2;padding:24px;font-family:Arial,sans-serif;color:#1F1D1B;">'
+    + '<div style="max-width:540px;margin:0 auto;background:#FFFDF9;border:1px solid #C59B76;border-radius:20px;padding:28px;">'
+    + '<p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#C59B76;font-weight:700;">NOVI TERMIN</p>'
+    + '<h2 style="margin:10px 0 12px;font-size:23px;">Termin je pomjeren — ' + SALON_NAME + '</h2>'
+    + '<p style="font-size:14px;line-height:1.6;color:#5A5047;">Draga ' + escapeHtml_(r.ime.split(' ')[0]) + ', tvoj termin (ranije ' + escapeHtml_(oldDatum) + ' u ' + escapeHtml_(oldSatnica) + ') je pomjeren na novo vrijeme:</p>'
+    + '<div style="margin:18px 0;padding:16px;background:#EFE6DD;border-radius:14px;font-size:14px;line-height:1.7;">'
+    + '<strong>Tretman:</strong> ' + escapeHtml_(r.usluge) + '<br>'
+    + '<strong>Novi datum:</strong> ' + escapeHtml_(r.datum) + '<br>'
+    + '<strong>Nova satnica:</strong> ' + escapeHtml_(r.satnica) + '<br>'
+    + '<strong>Adresa:</strong> ' + SALON_ADDRESS
+    + '</div>'
+    + '<div style="text-align:center;margin:22px 0;">'
+    + '<a href="' + gcalLink + '" style="display:inline-block;padding:13px 24px;background:#1F1D1B;color:#FAF7F2;text-decoration:none;border-radius:999px;font-size:13px;font-weight:600;">Sačuvaj novi termin u Kalendaru</a>'
+    + '</div>'
+    + '<p style="font-size:12px;color:#7D7064;text-align:center;">Za sva pitanja javi nam se na ' + SALON_PHONE + '.</p>'
     + '</div></div>';
 }
 
