@@ -31,6 +31,7 @@ export function App() {
     loadBookings()
   );
   const [adminOpen, setAdminOpen] = useState(false);
+  const [calendarRefreshNonce, setCalendarRefreshNonce] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -152,6 +153,7 @@ export function App() {
         <BookingSection
           selectedServiceIds={selectedServiceIds}
           navSignal={bookingNavSignal}
+          calendarRefreshNonce={calendarRefreshNonce}
           onStepChange={setBookingStep}
           onToggleService={handleToggleService}
           onClearServices={handleClearServices}
@@ -175,6 +177,7 @@ export function App() {
         bookings={bookings}
         onUpdateStatus={handleUpdateBookingStatus}
         onDeleteBooking={handleDeleteBooking}
+        onCalendarMutated={() => setCalendarRefreshNonce((n) => n + 1)}
       />
 
       {/* Subtle Floating Toast Feedback */}

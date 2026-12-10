@@ -49,6 +49,7 @@ import type { BookingNavSignal } from '../App';
 interface BookingSectionProps {
   selectedServiceIds: string[];
   navSignal: BookingNavSignal;
+  calendarRefreshNonce: number;
   onStepChange: (step: 1 | 2 | 3 | 4) => void;
   onToggleService: (serviceId: string) => void;
   onClearServices: () => void;
@@ -66,6 +67,7 @@ const STEPS = [
 export function BookingSection({
   selectedServiceIds,
   navSignal,
+  calendarRefreshNonce,
   onStepChange,
   onToggleService,
   onClearServices,
@@ -268,7 +270,7 @@ export function BookingSection({
     return () => {
       cancelled = true;
     };
-  }, [selectedDate]);
+  }, [selectedDate, calendarRefreshNonce]);
 
   useEffect(() => {
     if (

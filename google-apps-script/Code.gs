@@ -26,6 +26,7 @@ var SALON_ADDRESS = 'Dobrovoljačka 6, Trebinje';
 var SALON_PHONE = '+387 66 257 621';
 var SALON_WHATSAPP = '38766257621';
 var TIMEZONE = 'Europe/Sarajevo';
+var ADMIN_PIN = '1234';
 
 /**
  * Prima POST zahtjev sa sajta (novi zahtjev za termin)
@@ -129,12 +130,24 @@ function doGet(e) {
     return handleGetBusy_(params.date || '');
   }
 
+  if (action === 'list') {
+    return handleListBookings_(params.pin || '');
+  }
+
   if (action === 'confirm') {
-    return handleConfirmBooking_(params.id || '', params.token || '');
+    return handleConfirmBooking_(params.id || '', params.token || '', params.format || '');
   }
 
   if (action === 'reject') {
-    return handleRejectBooking_(params.id || '', params.token || '');
+    return handleRejectBooking_(params.id || '', params.token || '', params.format || '');
+  }
+
+  if (action === 'delete') {
+    return handleDeleteBooking_(params.id || '', params.token || '', params.pin || '');
+  }
+
+  if (action === 'block') {
+    return handleBlockCalendar_(params);
   }
 
   return jsonResponse_({ status: 'ok', service: SALON_NAME });
@@ -180,28 +193,69 @@ function handleGetBusy_(isoDate) {
 }
 
 /**
+ * Vraća sve sačuvane zahtjeve za Admin panel unutar aplikacije
+ */
+function handleListBookings_(pin) {
+  if (String(pin) !== ADMIN_PIN) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var all = props.getProperties();
+    var items = [];
+
+    var keys = Object.keys(all);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf('req_') !== 0) continue;
+      try {
+        var parsed = JSON.parse(all[keys[i]]);
+        items.push(parsed);
+      } catch (ignore) {}
+    }
+
+    items.sort(function(a, b) {
+      var ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      var tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta;
+    });
+
+    return jsonResponse_({ status: 'ok', bookings: items });
+  } catch (err) {
+    return jsonResponse_({ status: 'error', bookings: [], message: String(err) });
+  }
+}
+
+/**
  * Potvrđuje zahtjev, upisuje događaj u Google Kalendar (čime se satnica zaključava na sajtu)
  * i šalje automatski potvrdni email klijentkinji.
  */
-function handleConfirmBooking_(bookingId, token) {
+function handleConfirmBooking_(bookingId, token, format) {
+  var isJson = format === 'json';
   var props = PropertiesService.getScriptProperties();
   var raw = bookingId ? props.getProperty(bookingId) : null;
 
   if (!raw) {
-    return htmlPage_('Zahtjev nije pronađen', 'Ovaj zahtjev za termin više nije aktivan ili je link istekao.', '#B76E79');
+    return isJson
+      ? jsonResponse_({ status: 'error', message: 'Zahtjev nije pronađen.' })
+      : htmlPage_('Zahtjev nije pronađen', 'Ovaj zahtjev za termin više nije aktivan ili je link istekao.', '#B76E79');
   }
 
   var record = JSON.parse(raw);
   if (record.token !== token) {
-    return htmlPage_('Neispravan link', 'Sigurnosni ključ se ne poklapa.', '#B76E79');
+    return isJson
+      ? jsonResponse_({ status: 'error', message: 'Neispravan sigurnosni ključ.' })
+      : htmlPage_('Neispravan link', 'Sigurnosni ključ se ne poklapa.', '#B76E79');
   }
 
   if (record.status === 'confirmed') {
-    return htmlPage_(
-      'Termin je već potvrđen ✓',
-      'Termin za <strong>' + escapeHtml_(record.ime) + '</strong> (' + escapeHtml_(record.datum) + ' u ' + escapeHtml_(record.satnica) + ') je već upisan u Google Kalendar i klijentkinja je obaviještena.',
-      '#2F6A44'
-    );
+    return isJson
+      ? jsonResponse_({ status: 'ok', booking: record, alreadyConfirmed: true })
+      : htmlPage_(
+          'Termin je već potvrđen ✓',
+          'Termin za <strong>' + escapeHtml_(record.ime) + '</strong> (' + escapeHtml_(record.datum) + ' u ' + escapeHtml_(record.satnica) + ') je već upisan u Google Kalendar i klijentkinja je obaviještena.',
+          '#2F6A44'
+        );
   }
 
   // Izračunaj tačan početak i kraj termina
@@ -220,13 +274,14 @@ function handleConfirmBooking_(bookingId, token) {
     record.napomena ? 'Napomena: ' + record.napomena : ''
   ].filter(Boolean).join('\n');
 
-  calendar.createEvent(eventTitle, startEnd.start, startEnd.end, {
+  var createdEvent = calendar.createEvent(eventTitle, startEnd.start, startEnd.end, {
     location: SALON_ADDRESS,
     description: eventDesc
   });
 
-  // Ažuriraj status da spriječimo duplo potvrđivanje
+  // Ažuriraj status i sačuvaj ID događaja radi eventualnog brisanja
   record.status = 'confirmed';
+  record.calendarEventId = createdEvent.getId();
   props.setProperty(bookingId, JSON.stringify(record));
 
   // Automatski pošalji klijentkinji email sa potvrdom termina
@@ -242,6 +297,10 @@ function handleConfirmBooking_(bookingId, token) {
     });
   }
 
+  if (isJson) {
+    return jsonResponse_({ status: 'ok', booking: record });
+  }
+
   return htmlPage_(
     'Termin je potvrđen i zaključan! ✓',
     'Događaj za <strong>' + escapeHtml_(record.ime) + '</strong> (' + escapeHtml_(record.datum) + ' u ' + escapeHtml_(record.satnica) + ' — ' + escapeHtml_(record.usluge) + ') je upisan u tvoj Google Kalendar.<br><br>Satnica je sada <strong>automatski zaključana na sajtu</strong>, a klijentkinji je poslat potvrdni email na <strong>' + escapeHtml_(record.email) + '</strong>.',
@@ -252,21 +311,28 @@ function handleConfirmBooking_(bookingId, token) {
 /**
  * Odbija zahtjev i automatski šalje klijentkinji ljubazan email
  */
-function handleRejectBooking_(bookingId, token) {
+function handleRejectBooking_(bookingId, token, format) {
+  var isJson = format === 'json';
   var props = PropertiesService.getScriptProperties();
   var raw = bookingId ? props.getProperty(bookingId) : null;
 
   if (!raw) {
-    return htmlPage_('Zahtjev nije pronađen', 'Ovaj zahtjev više nije aktivan ili je link istekao.', '#B76E79');
+    return isJson
+      ? jsonResponse_({ status: 'error', message: 'Zahtjev nije pronađen.' })
+      : htmlPage_('Zahtjev nije pronađen', 'Ovaj zahtjev više nije aktivan ili je link istekao.', '#B76E79');
   }
 
   var record = JSON.parse(raw);
   if (record.token !== token) {
-    return htmlPage_('Neispravan link', 'Sigurnosni ključ se ne poklapa.', '#B76E79');
+    return isJson
+      ? jsonResponse_({ status: 'error', message: 'Neispravan sigurnosni ključ.' })
+      : htmlPage_('Neispravan link', 'Sigurnosni ključ se ne poklapa.', '#B76E79');
   }
 
   if (record.status === 'rejected') {
-    return htmlPage_('Zahtjev je već odbijen', 'Klijentkinja je već obaviještena.', '#8E6A49');
+    return isJson
+      ? jsonResponse_({ status: 'ok', booking: record, alreadyRejected: true })
+      : htmlPage_('Zahtjev je već odbijen', 'Klijentkinja je već obaviještena.', '#8E6A49');
   }
 
   record.status = 'rejected';
@@ -283,7 +349,11 @@ function handleRejectBooking_(bookingId, token) {
     });
   }
 
-  var cleanPhone = record.telefon.replace(/[^\d]/g, '');
+  if (isJson) {
+    return jsonResponse_({ status: 'ok', booking: record });
+  }
+
+  var cleanPhone = normalizeWhatsAppPhone_(record.telefon);
   var waReply = cleanPhone
     ? '<br><br><a href="https://wa.me/' + cleanPhone + '?text=' + encodeURIComponent('Zdravo ' + record.ime.split(' ')[0] + ', nažalost termin ' + record.datum + ' u ' + record.satnica + ' nije slobodan. Koji drugi dan ili vrijeme ti odgovara? — ' + SALON_NAME) + '" style="display:inline-block;margin-top:12px;padding:12px 22px;background:#1F1D1B;color:#FAF7F2;border-radius:999px;text-decoration:none;font-size:13px;">Predloži drugi termin na WhatsApp</a>'
     : '';
@@ -293,6 +363,71 @@ function handleRejectBooking_(bookingId, token) {
     'Klijentkinji <strong>' + escapeHtml_(record.ime) + '</strong> je automatski poslat ljubazan email da termin nije dostupan.' + waReply,
     '#9E525E'
   );
+}
+
+/**
+ * Briše zahtjev iz arhive (i uklanja događaj iz Google Kalendara ako je bio potvrđen)
+ */
+function handleDeleteBooking_(bookingId, token, pin) {
+  if (String(pin) !== ADMIN_PIN) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var raw = bookingId ? props.getProperty(bookingId) : null;
+  if (!raw) {
+    return jsonResponse_({ status: 'ok', deleted: true });
+  }
+
+  var record = JSON.parse(raw);
+  if (token && record.token !== token) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan ključ.' });
+  }
+
+  if (record.calendarEventId) {
+    try {
+      var ev = CalendarApp.getDefaultCalendar().getEventById(record.calendarEventId);
+      if (ev) ev.deleteEvent();
+    } catch (ignore) {}
+  }
+
+  props.deleteProperty(bookingId);
+  return jsonResponse_({ status: 'ok', deleted: true });
+}
+
+/**
+ * Ručno zaključava satnicu ili cijeli dan u Google Kalendaru direktno iz Admin panela
+ */
+function handleBlockCalendar_(params) {
+  if (String(params.pin || '') !== ADMIN_PIN) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  var isoDate = String(params.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan datum.' });
+  }
+
+  var parts = isoDate.split('-').map(Number);
+  var title = String(params.title || 'Zauzeto (ručni unos)').trim();
+  var calendar = CalendarApp.getDefaultCalendar();
+
+  if (params.allDay === '1') {
+    var dayDate = new Date(parts[0], parts[1] - 1, parts[2]);
+    calendar.createAllDayEvent('🚫 ' + title, dayDate);
+    return jsonResponse_({ status: 'ok', blocked: 'allDay', date: isoDate });
+  }
+
+  var sp = String(params.start || '09:00').split(':').map(Number);
+  var ep = String(params.end || '10:30').split(':').map(Number);
+  var startDt = new Date(parts[0], parts[1] - 1, parts[2], sp[0], sp[1], 0);
+  var endDt = new Date(parts[0], parts[1] - 1, parts[2], ep[0], ep[1], 0);
+  if (endDt.getTime() <= startDt.getTime()) {
+    endDt = new Date(startDt.getTime() + 90 * 60 * 1000);
+  }
+
+  calendar.createEvent('💅 ' + title, startDt, endDt, { location: SALON_ADDRESS });
+  return jsonResponse_({ status: 'ok', blocked: 'slot', date: isoDate });
 }
 
 /* ==================== POMOĆNE FUNKCIJE ==================== */
@@ -359,6 +494,16 @@ function jsonResponse_(obj) {
   return ContentService
     .createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+function normalizeWhatsAppPhone_(raw) {
+  var digits = String(raw || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.indexOf('00') === 0) digits = digits.slice(2);
+  if (digits.indexOf('0') === 0 && digits.length >= 8 && digits.length <= 10) {
+    digits = '387' + digits.slice(1);
+  }
+  return digits;
 }
 
 function escapeHtml_(str) {
@@ -438,7 +583,7 @@ function buildClientConfirmedEmailHtml_(r, gcalLink) {
     + '<div style="text-align:center;margin:22px 0;">'
     + '<a href="' + gcalLink + '" style="display:inline-block;padding:13px 24px;background:#1F1D1B;color:#FAF7F2;text-decoration:none;border-radius:999px;font-size:13px;font-weight:600;">Dodaj u svoj Google Kalendar</a>'
     + '</div>'
-    + '<p style="font-size:12px;color:#7D7064;text-align:center;">U slučaju potrebe za pomjeranjem termina, javi nam se na vreme na ' + SALON_PHONE + '.</p>'
+    + '<p style="font-size:12px;color:#7D7064;text-align:center;">U slučaju potrebe za pomjeranjem termina, javi nam se na vrijeme na ' + SALON_PHONE + '.</p>'
     + '</div></div>';
 }
 

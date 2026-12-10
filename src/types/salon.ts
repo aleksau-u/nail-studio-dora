@@ -20,6 +20,7 @@ export type BookingStatus = 'pending' | 'confirmed' | 'rejected';
 
 export interface BookingRequest {
   id: string;
+  token?: string;
   referenceCode: string;
   serviceIds: string[];
   serviceNames: string[];
@@ -34,4 +35,5 @@ export interface BookingRequest {
   inspirationImage?: string; // Compressed JPEG data URL (max 800px, quality 0.7)
   status: BookingStatus;
   createdAt: string;
+  fromServer?: boolean;
 }

@@ -1,7 +1,7 @@
-import type { BookingRequest } from '../types/salon';
+import type { BookingRequest, BookingStatus } from '../types/salon';
 import { SALON_CONFIG } from '../data/salonData';
 
-const STORAGE_KEY = 'nail_studio_dora_bookings_v5';
+const STORAGE_KEY = 'nail_studio_dora_bookings_v6';
 
 const MONTHS_BS = [
   'januar',
@@ -307,64 +307,151 @@ export async function sendBookingToWebhook(
   }
 }
 
+export interface RemoteBookingRecord {
+  id: string;
+  token: string;
+  status: BookingStatus;
+  sifra: string;
+  ime: string;
+  telefon: string;
+  email: string;
+  usluge: string;
+  cijena: string;
+  datum: string;
+  isoDatum?: string;
+  satnica: string;
+  trajanjeMin?: number;
+  napomena?: string;
+  createdAt?: string;
+}
+
+function parseDisplayDateToIso(datum: string): string {
+  const m = String(datum || '').match(/(\d{2})\.(\d{2})\.(\d{4})/);
+  if (!m) return getTodayIso();
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+export async function fetchRemoteBookings(
+  pin: string
+): Promise<BookingRequest[] | null> {
+  if (!SALON_CONFIG.webhookUrl) return null;
+  try {
+    const url = `${SALON_CONFIG.webhookUrl}?action=list&pin=${encodeURIComponent(pin)}`;
+    const res = await fetch(url, { method: 'GET' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      status?: string;
+      bookings?: RemoteBookingRecord[];
+    };
+    if (data.status !== 'ok' || !Array.isArray(data.bookings)) return null;
+
+    return data.bookings.map((r) => {
+      const priceMatch = String(r.cijena || '').match(/\d+/);
+      const priceKm = priceMatch ? Number(priceMatch[0]) : 0;
+      const serviceNames = String(r.usluge || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      return {
+        id: r.id,
+        token: r.token,
+        referenceCode: r.sifra || 'DORA',
+        serviceIds: [],
+        serviceNames: serviceNames.length > 0 ? serviceNames : ['Tretman'],
+        totalDurationMinutes: Number(r.trajanjeMin || 60),
+        totalPriceKm: priceKm,
+        date:
+          r.isoDatum && /^\d{4}-\d{2}-\d{2}$/.test(r.isoDatum)
+            ? r.isoDatum
+            : parseDisplayDateToIso(r.datum),
+        time: r.satnica || '10:00',
+        clientName: r.ime || 'Klijentkinja',
+        phone: r.telefon || '',
+        email: r.email || '',
+        note: r.napomena || '',
+        status: r.status || 'pending',
+        createdAt: r.createdAt || new Date().toISOString(),
+        fromServer: true,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function updateRemoteBookingStatus(
+  id: string,
+  token: string,
+  action: 'confirm' | 'reject'
+): Promise<{ ok: boolean; message?: string }> {
+  if (!SALON_CONFIG.webhookUrl || !token) return { ok: false };
+  try {
+    const url = `${SALON_CONFIG.webhookUrl}?action=${action}&id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}&format=json`;
+    const res = await fetch(url, { method: 'GET' });
+    const data = (await res.json()) as { status?: string; message?: string };
+    busyCache.clear();
+    return { ok: data.status === 'ok', message: data.message };
+  } catch {
+    return { ok: false, message: 'Greška u komunikaciji sa serverom.' };
+  }
+}
+
+export async function deleteRemoteBooking(
+  id: string,
+  token: string | undefined,
+  pin: string
+): Promise<boolean> {
+  if (!SALON_CONFIG.webhookUrl) return false;
+  try {
+    const url = `${SALON_CONFIG.webhookUrl}?action=delete&id=${encodeURIComponent(id)}&token=${encodeURIComponent(token || '')}&pin=${encodeURIComponent(pin)}`;
+    const res = await fetch(url, { method: 'GET' });
+    const data = (await res.json()) as { status?: string };
+    busyCache.clear();
+    return data.status === 'ok';
+  } catch {
+    return false;
+  }
+}
+
+export async function blockRemoteCalendar(params: {
+  pin: string;
+  date: string;
+  allDay: boolean;
+  start?: string;
+  end?: string;
+  title?: string;
+}): Promise<boolean> {
+  if (!SALON_CONFIG.webhookUrl) return false;
+  try {
+    const qs = new URLSearchParams({
+      action: 'block',
+      pin: params.pin,
+      date: params.date,
+      allDay: params.allDay ? '1' : '0',
+      start: params.start || '09:00',
+      end: params.end || '10:30',
+      title: params.title || 'Zauzeto',
+    });
+    const res = await fetch(`${SALON_CONFIG.webhookUrl}?${qs.toString()}`, {
+      method: 'GET',
+    });
+    const data = (await res.json()) as { status?: string };
+    busyCache.delete(params.date);
+    return data.status === 'ok';
+  } catch {
+    return false;
+  }
+}
+
 export function buildWhatsAppBookingUrl(message: string): string {
   return `https://wa.me/${SALON_CONFIG.whatsappNumber}?text=${encodeURIComponent(message)}`;
-}
-
-function getNextWorkingDayIso(offsetDays: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  if (d.getDay() === 0) {
-    d.setDate(d.getDate() + 1);
-  }
-  return toIsoDate(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
-function createInitialDemoBookings(): BookingRequest[] {
-  return [
-    {
-      id: 'demo-1',
-      referenceCode: 'DORA-2041',
-      serviceIds: ['trajni-lak'],
-      serviceNames: ['Trajni lak'],
-      totalDurationMinutes: 60,
-      totalPriceKm: 35,
-      date: getNextWorkingDayIso(2),
-      time: '12:00',
-      clientName: 'Milica Kovačević',
-      phone: '+387 65 412 890',
-      email: 'milica.kovacevic@gmail.com',
-      note: 'Mliječna baza i tanki bijeli frenč ako je moguće.',
-      status: 'pending',
-      createdAt: new Date(Date.now() - 1000 * 60 * 48).toISOString(),
-    },
-    {
-      id: 'demo-2',
-      referenceCode: 'DORA-1988',
-      serviceIds: ['korekcije'],
-      serviceNames: ['Korekcije'],
-      totalDurationMinutes: 75,
-      totalPriceKm: 40,
-      date: getNextWorkingDayIso(4),
-      time: '15:30',
-      clientName: 'Anja Petrović',
-      phone: '+387 66 780 321',
-      email: 'anja.petrovic@gmail.com',
-      note: 'Badem oblik, topla bež nijansa.',
-      status: 'confirmed',
-      createdAt: new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString(),
-    },
-  ];
 }
 
 export function loadBookings(): BookingRequest[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      const seeded = createInitialDemoBookings();
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as BookingRequest[]) : [];
   } catch {
