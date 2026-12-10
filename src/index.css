@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, Cambria, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  --color-cream: #FAF7F2;
+  --color-sand: #EFE6DD;
+  --color-sand-deep: #E5D6C6;
+  --color-charcoal: #1F1D1B;
+  --color-muted: #6C635A;
+  --color-champagne: #C59B76;
+  --color-champagne-light: #DFC3A6;
+  --color-rosegold: #B76E79;
+  --color-obsidian: #0A0A0A;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #FAF7F2;
+    color: #1F1D1B;
+    scroll-behavior: smooth;
+    overflow-x: hidden;
+  }
+
+  body {
+    background-color: #FAF7F2;
+    color: #1F1D1B;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-serif);
+  }
+}
+
+/* Editorial subtle paper-grain background texture */
+.bg-editorial-grain {
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(197, 155, 118, 0.11), transparent 42%),
+    radial-gradient(circle at 86% 24%, rgba(183, 110, 121, 0.08), transparent 38%),
+    radial-gradient(circle at 50% 88%, rgba(239, 230, 221, 0.65), transparent 55%);
+}
+
+/* Subtle champagne shimmer sweep animation */
+@keyframes champagneShimmer {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+.animate-shimmer-sweep {
+  animation: champagneShimmer 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-shimmer-once {
+  animation: champagneShimmer 1.65s cubic-bezier(0.22, 1, 0.36, 1) 0.25s 1 both;
+}
+
+/* Luxury glass surface */
+.glass-panel {
+  background: rgba(250, 247, 242, 0.78);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(197, 155, 118, 0.24);
+}
+
+.glass-card-light {
+  background: rgba(255, 253, 250, 0.76);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(197, 155, 118, 0.22);
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #FAF7F2;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D6C3B0;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #C59B76;
+}
