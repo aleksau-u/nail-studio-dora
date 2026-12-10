@@ -15,7 +15,7 @@ export function ServicesSection({
   return (
     <section
       id="cjenovnik"
-      className="relative py-20 sm:py-28 bg-[#FAF7F2] border-t border-[#C59B76]/18"
+      className="relative scroll-mt-24 py-20 sm:py-28 bg-[#FAF7F2] border-t border-[#C59B76]/18"
     >
       <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
         {/* Section Header */}

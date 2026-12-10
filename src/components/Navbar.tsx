@@ -6,6 +6,7 @@ import { SALON_CONFIG } from '../data/salonData';
 interface NavbarProps {
   selectedServiceCount: number;
   onBookClick: () => void;
+  onNavigate: (selector: string) => void;
 }
 
 const NAV_LINKS = [
@@ -15,7 +16,11 @@ const NAV_LINKS = [
   { href: '#lokacija', label: 'Lokacija' },
 ];
 
-export function Navbar({ selectedServiceCount, onBookClick }: NavbarProps) {
+export function Navbar({
+  selectedServiceCount,
+  onBookClick,
+  onNavigate,
+}: NavbarProps) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -28,10 +33,11 @@ export function Navbar({ selectedServiceCount, onBookClick }: NavbarProps) {
 
   const handleLinkClick = (href: string) => {
     setMobileOpen(false);
-    const el = document.querySelector(href);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (href === '#zakazivanje') {
+      onBookClick();
+      return;
     }
+    onNavigate(href);
   };
 
   return (

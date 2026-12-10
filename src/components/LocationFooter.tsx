@@ -1,5 +1,6 @@
 import { motion } from 'framer-motion';
 import {
+  Calendar,
   Clock,
   ExternalLink,
   Instagram,
@@ -14,16 +15,23 @@ import { SALON_CONFIG } from '../data/salonData';
 interface LocationFooterProps {
   pendingCount: number;
   onOpenAdmin: () => void;
+  onBookClick: () => void;
+  onNavigate: (selector: string) => void;
 }
 
 export function LocationFooter({
   pendingCount,
   onOpenAdmin,
+  onBookClick,
+  onNavigate,
 }: LocationFooterProps) {
   return (
     <>
       {/* Location Section */}
-      <section id="lokacija" className="relative py-20 sm:py-28 bg-[#FAF7F2]">
+      <section
+        id="lokacija"
+        className="relative scroll-mt-24 py-20 sm:py-28 bg-[#FAF7F2]"
+      >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <motion.div
             initial={{ opacity: 0, y: 20 }}
@@ -197,56 +205,80 @@ export function LocationFooter({
       {/* Luxury Obsidian Editorial Footer */}
       <footer className="relative bg-[#141210] text-[#FAF7F2] border-t border-[#C59B76]/25">
         <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
-          <div className="flex flex-col md:flex-row items-center justify-between gap-8 pb-10 border-b border-white/10">
+          <div className="flex flex-col lg:flex-row items-center justify-between gap-6 pb-10 border-b border-white/10">
             {/* Typographic Monogram Medallion (keeping /images/logo.jpg exclusively in Preloader & Navbar) */}
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-4 shrink-0">
               <div className="flex h-14 w-14 items-center justify-center rounded-full border border-[#C59B76]/55 bg-[#0A0A0A]">
                 <span className="font-serif text-xl font-light tracking-[0.16em] text-[#FAF7F2]">
                   TU
                 </span>
               </div>
               <div>
-                <p className="font-serif text-2xl font-normal tracking-[0.04em] text-[#FAF7F2]">
+                <p className="font-serif text-2xl font-normal tracking-[0.04em] text-[#FAF7F2] whitespace-nowrap">
                   {SALON_CONFIG.studioName}
                 </p>
-                <p className="mt-0.5 text-[10px] uppercase tracking-[0.28em] text-[#C59B76]">
+                <p className="mt-0.5 text-[10px] uppercase tracking-[0.28em] text-[#C59B76] whitespace-nowrap">
                   {SALON_CONFIG.motto} • {SALON_CONFIG.city}
                 </p>
               </div>
             </div>
 
             <nav
-              className="flex flex-wrap items-center justify-center gap-x-7 gap-y-2 text-xs uppercase tracking-[0.18em] text-[#C9BEB2]"
+              className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs uppercase tracking-[0.16em] text-[#C9BEB2] shrink-0"
               aria-label="Navigacija u podnožju"
             >
               <a
                 href="#cjenovnik"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('#cjenovnik');
+                }}
                 className="hover:text-[#DFC3A6] transition-colors"
               >
                 Cjenovnik
               </a>
               <a
                 href="#informacije"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('#informacije');
+                }}
                 className="hover:text-[#DFC3A6] transition-colors"
               >
                 Informacije
               </a>
               <a
                 href="#zakazivanje"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onBookClick();
+                }}
                 className="hover:text-[#DFC3A6] transition-colors"
               >
                 Zakazivanje
               </a>
               <a
                 href="#lokacija"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('#lokacija');
+                }}
                 className="hover:text-[#DFC3A6] transition-colors"
               >
                 Lokacija
               </a>
             </nav>
 
-            {/* Quick Links: Exclusively Instagram + WhatsApp */}
+            {/* Quick Links: Zakaži termin + Instagram + WhatsApp */}
             <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={onBookClick}
+                className="inline-flex items-center gap-2 rounded-full bg-[#C59B76] px-4 py-2 text-xs font-semibold text-[#141210] transition-colors hover:bg-[#D5AE8A] cursor-pointer"
+              >
+                <Calendar className="h-3.5 w-3.5" />
+                <span>Zakaži termin</span>
+              </button>
               <a
                 href={SALON_CONFIG.instagramProfileUrl}
                 target="_blank"

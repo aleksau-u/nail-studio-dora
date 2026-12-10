@@ -14,10 +14,19 @@ import { SERVICES } from './data/salonData';
 import type { BookingRequest, BookingStatus } from './types/salon';
 import { loadBookings, saveBookings } from './utils/bookings';
 
+export interface BookingNavSignal {
+  nonce: number;
+  mode: 'reset-if-completed' | 'jump-to-step2';
+}
+
 export function App() {
   const [showPreloader, setShowPreloader] = useState(true);
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
-  const [selectionNonce, setSelectionNonce] = useState(0);
+  const [bookingStep, setBookingStep] = useState<1 | 2 | 3 | 4>(1);
+  const [bookingNavSignal, setBookingNavSignal] = useState<BookingNavSignal>({
+    nonce: 0,
+    mode: 'reset-if-completed',
+  });
   const [bookings, setBookings] = useState<BookingRequest[]>(() =>
     loadBookings()
   );
@@ -32,33 +41,61 @@ export function App() {
     setShowPreloader(false);
   }, []);
 
-  const showToast = useCallback((message: string) => {
+  const showToast = useCallback((message: string, durationMs = 3800) => {
     setToastMessage(message);
     window.setTimeout(() => {
       setToastMessage((prev) => (prev === message ? null : prev));
-    }, 3200);
+    }, durationMs);
   }, []);
 
   const scrollToSection = useCallback((selector: string) => {
     const el = document.querySelector(selector);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    if (!el) return;
+    const elementTop = el.getBoundingClientRect().top + window.scrollY;
+    window.scrollTo({
+      top: Math.max(0, elementTop - 88),
+      behavior: 'smooth',
+    });
   }, []);
+
+  const scrollToBooking = useCallback(
+    (mode: 'reset-if-completed' | 'jump-to-step2' = 'reset-if-completed') => {
+      if (mode === 'reset-if-completed' && bookingStep === 4) {
+        setSelectedServiceIds([]);
+      }
+
+      setBookingNavSignal((prev) => ({
+        nonce: prev.nonce + 1,
+        mode,
+      }));
+
+      // Allow any step/menu state transition to paint before computing scroll position
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById('zakazivanje');
+        if (!el) return;
+        const elementTop = el.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({
+          top: Math.max(0, elementTop - 88),
+          behavior: 'smooth',
+        });
+      });
+    },
+    [bookingStep]
+  );
 
   const handleSelectFromMenu = useCallback(
     (serviceId: string) => {
-      setSelectedServiceIds((prev) =>
-        prev.includes(serviceId) ? prev : [...prev, serviceId]
-      );
-      setSelectionNonce((n) => n + 1);
+      setSelectedServiceIds((prev) => {
+        if (bookingStep === 4) return [serviceId];
+        return prev.includes(serviceId) ? prev : [...prev, serviceId];
+      });
       const service = SERVICES.find((s) => s.id === serviceId);
       if (service) {
-        showToast(`"${service.name}" dodat u vaš zahtjev za termin.`);
+        showToast(`"${service.name}" odabran — izaberite datum i satnicu.`);
       }
-      scrollToSection('#zakazivanje');
+      scrollToBooking('jump-to-step2');
     },
-    [scrollToSection, showToast]
+    [bookingStep, scrollToBooking, showToast]
   );
 
   const handleToggleService = useCallback((serviceId: string) => {
@@ -102,13 +139,14 @@ export function App() {
       {/* Glassmorphic Navigation */}
       <Navbar
         selectedServiceCount={selectedServiceIds.length}
-        onBookClick={() => scrollToSection('#zakazivanje')}
+        onBookClick={() => scrollToBooking('reset-if-completed')}
+        onNavigate={scrollToSection}
       />
 
       {/* Pure Editorial Typographic Digital Booking & Menu Experience */}
       <main>
         <Hero
-          onBookClick={() => scrollToSection('#zakazivanje')}
+          onBookClick={() => scrollToBooking('reset-if-completed')}
           onMenuClick={() => scrollToSection('#cjenovnik')}
         />
 
@@ -123,11 +161,13 @@ export function App() {
 
         <BookingSection
           selectedServiceIds={selectedServiceIds}
-          selectionNonce={selectionNonce}
+          navSignal={bookingNavSignal}
+          onStepChange={setBookingStep}
           onToggleService={handleToggleService}
           onClearServices={handleClearServices}
           existingBookings={bookings}
           onSubmitBooking={handleSubmitBooking}
+          onNotify={showToast}
         />
       </main>
 
@@ -135,6 +175,8 @@ export function App() {
       <LocationFooter
         pendingCount={pendingCount}
         onOpenAdmin={() => setAdminOpen(true)}
+        onBookClick={() => scrollToBooking('reset-if-completed')}
+        onNavigate={scrollToSection}
       />
 
       {/* Discreet Owner Requests Modal (PIN: 1234) */}
@@ -154,12 +196,13 @@ export function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 16, scale: 0.96 }}
             transition={{ duration: 0.25 }}
-            className="fixed bottom-5 right-5 z-[75] max-w-sm rounded-2xl border border-[#C59B76]/45 bg-[#1F1D1B]/95 px-4 py-3 text-xs font-medium text-[#FAF7F2] shadow-2xl backdrop-blur-md"
+            className="fixed bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-[80] sm:max-w-md rounded-2xl border border-[#C59B76]/50 bg-[#1F1D1B]/95 px-4 py-3.5 text-xs sm:text-[13px] font-medium text-[#FAF7F2] shadow-2xl backdrop-blur-md"
             role="status"
+            aria-live="polite"
           >
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#DFC3A6]" />
-              <span>{toastMessage}</span>
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#DFC3A6]" />
+              <span className="leading-snug">{toastMessage}</span>
             </div>
           </motion.div>
         )}

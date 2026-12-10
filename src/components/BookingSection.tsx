@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   ImagePlus,
   Instagram,
   Loader2,
@@ -41,13 +42,17 @@ import {
 } from '../utils/bookings';
 import { compressInspirationImage } from '../utils/imageCompression';
 
+import type { BookingNavSignal } from '../App';
+
 interface BookingSectionProps {
   selectedServiceIds: string[];
-  selectionNonce: number;
+  navSignal: BookingNavSignal;
+  onStepChange: (step: 1 | 2 | 3 | 4) => void;
   onToggleService: (serviceId: string) => void;
   onClearServices: () => void;
   existingBookings: BookingRequest[];
   onSubmitBooking: (booking: BookingRequest) => void;
+  onNotify: (message: string, durationMs?: number) => void;
 }
 
 const STEPS = [
@@ -58,24 +63,40 @@ const STEPS = [
 ] as const;
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
       await navigator.clipboard.writeText(text);
       return true;
+    } catch {
+      // Fallback below for iOS Safari and restricted contexts
     }
-  } catch {
-    // Fallback below
   }
   try {
     const textarea = document.createElement('textarea');
     textarea.value = text;
+    textarea.setAttribute('readonly', '');
     textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '-9999px';
     textarea.style.opacity = '0';
+    textarea.style.fontSize = '16px';
     document.body.appendChild(textarea);
+
+    const selection = document.getSelection();
+    const prevRange =
+      selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+
     textarea.focus();
     textarea.select();
+    textarea.setSelectionRange(0, text.length);
+
     const ok = document.execCommand('copy');
     document.body.removeChild(textarea);
+
+    if (prevRange && selection) {
+      selection.removeAllRanges();
+      selection.addRange(prevRange);
+    }
     return ok;
   } catch {
     return false;
@@ -84,11 +105,13 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function BookingSection({
   selectedServiceIds,
-  selectionNonce,
+  navSignal,
+  onStepChange,
   onToggleService,
   onClearServices,
   existingBookings,
   onSubmitBooking,
+  onNotify,
 }: BookingSectionProps) {
   const today = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => getTodayIso(), []);
@@ -124,19 +147,45 @@ export function BookingSection({
   const [submittedBooking, setSubmittedBooking] =
     useState<BookingRequest | null>(null);
   const [copiedFeedback, setCopiedFeedback] = useState<string | null>(null);
+  const [manualCopied, setManualCopied] = useState(false);
 
-  const lastSelectionNonceRef = useRef(selectionNonce);
+  const lastNavNonceRef = useRef(navSignal.nonce);
 
   useEffect(() => {
-    if (selectionNonce !== lastSelectionNonceRef.current) {
-      lastSelectionNonceRef.current = selectionNonce;
-      if (step === 4) {
+    onStepChange(step);
+  }, [step, onStepChange]);
+
+  useEffect(() => {
+    if (navSignal.nonce !== lastNavNonceRef.current) {
+      lastNavNonceRef.current = navSignal.nonce;
+
+      if (navSignal.mode === 'jump-to-step2') {
+        if (step === 4) {
+          setSubmittedBooking(null);
+          setCopiedFeedback(null);
+          setManualCopied(false);
+          setSelectedDate('');
+          setSelectedTime('');
+        }
+        setStep(2);
+      } else if (navSignal.mode === 'reset-if-completed' && step === 4) {
         setSubmittedBooking(null);
         setCopiedFeedback(null);
+        setManualCopied(false);
+        setSelectedDate('');
+        setSelectedTime('');
+        setClientName('');
+        setPhone('');
+        setEmail('');
+        setNote('');
+        setInspirationImage(null);
+        setInspirationMeta(null);
+        setImageError('');
+        setFormError('');
         setStep(1);
       }
     }
-  }, [selectionNonce, step]);
+  }, [navSignal, step]);
 
   const selectedServices = useMemo(
     () => SERVICES.filter((s) => selectedServiceIds.includes(s.id)),
@@ -352,9 +401,29 @@ export function BookingSection({
   const handleSendViaInstagram = async () => {
     if (!formattedMessage) return;
     await copyTextToClipboard(formattedMessage);
-    setCopiedFeedback('Poruka je kopirana! Nalijepi je u chat');
-    window.setTimeout(() => setCopiedFeedback(null), 5000);
-    window.open(SALON_CONFIG.instagramDmUrl, '_blank', 'noopener,noreferrer');
+    const feedbackText =
+      'Tekst zahtjeva je kopiran! Sada u Instagram poruci samo pritisni Zalijepi (Paste) i pošalji.';
+    setCopiedFeedback(feedbackText);
+    onNotify(feedbackText, 5000);
+    window.setTimeout(() => {
+      setCopiedFeedback((prev) => (prev === feedbackText ? null : prev));
+    }, 6000);
+    window.setTimeout(() => {
+      window.open(SALON_CONFIG.instagramDmUrl, '_blank', 'noopener,noreferrer');
+    }, 600);
+  };
+
+  const handleManualCopyInstagram = async () => {
+    if (!formattedMessage) return;
+    await copyTextToClipboard(formattedMessage);
+    setManualCopied(true);
+    const feedbackText =
+      'Tekst zahtjeva je kopiran! Sada u Instagram poruci samo pritisni Zalijepi (Paste) i pošalji.';
+    setCopiedFeedback(feedbackText);
+    onNotify(feedbackText, 4000);
+    window.setTimeout(() => {
+      setManualCopied(false);
+    }, 3000);
   };
 
   const handleResetFlow = () => {
@@ -371,6 +440,7 @@ export function BookingSection({
     setFormError('');
     setSubmittedBooking(null);
     setCopiedFeedback(null);
+    setManualCopied(false);
     setStep(1);
   };
 
@@ -379,7 +449,7 @@ export function BookingSection({
   return (
     <section
       id="zakazivanje"
-      className="relative py-20 sm:py-28 bg-[#EFE6DD]/50 border-y border-[#C59B76]/20"
+      className="relative scroll-mt-24 py-20 sm:py-28 bg-[#EFE6DD]/50 border-y border-[#C59B76]/20"
     >
       {/* Subtle decorative glow */}
       <div className="pointer-events-none absolute top-16 right-0 h-80 w-80 rounded-full bg-[#C59B76]/12 blur-3xl" />
@@ -1315,8 +1385,8 @@ export function BookingSection({
                           Pošaljite zahtjev na potvrdu
                         </p>
 
-                        <div className="mt-4 flex flex-col gap-3">
-                          {/* Button 1: Instagram */}
+                        <div className="mt-4 flex flex-col gap-2.5">
+                          {/* Button 1: Send to Instagram (copy + 600ms delay + open ig.me) */}
                           <motion.button
                             whileHover={{ scale: 1.015 }}
                             whileTap={{ scale: 0.985 }}
@@ -1325,7 +1395,32 @@ export function BookingSection({
                             className="w-full inline-flex items-center justify-center gap-2.5 rounded-full bg-[#1F1D1B] px-5 py-4 text-xs sm:text-[13px] font-medium tracking-[0.06em] text-[#FAF7F2] shadow-[0_14px_28px_rgba(31,29,27,0.18)] transition-colors hover:bg-[#312C28] cursor-pointer"
                           >
                             <Instagram className="h-4 w-4 text-[#DFC3A6]" />
-                            <span>Pošalji putem Instagrama</span>
+                            <span>Pošalji na Instagram</span>
+                          </motion.button>
+
+                          {/* Manual Copy Button for Instagram */}
+                          <motion.button
+                            whileHover={{ scale: 1.01 }}
+                            whileTap={{ scale: 0.985 }}
+                            type="button"
+                            onClick={handleManualCopyInstagram}
+                            className={`w-full inline-flex items-center justify-center gap-2 rounded-full border px-5 py-3 text-xs font-medium tracking-[0.05em] transition-all cursor-pointer ${
+                              manualCopied
+                                ? 'border-[#3F7A54]/50 bg-[#EBF4EE] text-[#285A3A]'
+                                : 'border-[#C59B76]/50 bg-[#FFFDF9] text-[#4E433A] hover:bg-[#FAF7F2] hover:border-[#C59B76]'
+                            }`}
+                          >
+                            {manualCopied ? (
+                              <>
+                                <Check className="h-4 w-4 text-[#3F7A54]" />
+                                <span>Kopirano ✓</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5 text-[#9B724E]" />
+                                <span>Kopiraj poruku za Instagram</span>
+                              </>
+                            )}
                           </motion.button>
 
                           {/* Button 2: WhatsApp */}
@@ -1342,7 +1437,7 @@ export function BookingSection({
                           </motion.a>
                         </div>
 
-                        {/* Copy Feedback Toast Banner */}
+                        {/* Copy Feedback Banner */}
                         <AnimatePresence>
                           {copiedFeedback && (
                             <motion.div
@@ -1350,20 +1445,27 @@ export function BookingSection({
                               animate={{ opacity: 1, y: 0 }}
                               exit={{ opacity: 0, y: -6 }}
                               role="status"
-                              className="mt-3 flex items-center gap-2 rounded-xl border border-[#C59B76]/45 bg-[#FAF7F2] px-3.5 py-2.5 text-xs font-medium text-[#5A4633]"
+                              className="mt-3 flex items-start gap-2 rounded-xl border border-[#3F7A54]/35 bg-[#F2F8F4] px-3.5 py-2.5 text-xs font-medium text-[#2A593B]"
                             >
-                              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#3F7A54]" />
-                              <span>{copiedFeedback}</span>
+                              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#3F7A54]" />
+                              <span className="leading-snug">{copiedFeedback}</span>
                             </motion.div>
                           )}
                         </AnimatePresence>
 
-                        {/* Discreet Note About Sending Inspiration Photo in Chat */}
+                        {/* Explanatory Note for Instagram Paste Behavior */}
                         <p className="mt-3.5 text-[11.5px] leading-relaxed text-[#6E6257]">
-                          Napomena: Ako si priložila sliku željenog dizajna, pošalji
-                          je direktno u chat nakon što se otvori Instagram ili
-                          WhatsApp.
+                          Instagram ne podržava automatski unos teksta — klikom na
+                          dugme poruka se automatski kopira, samo je nalijepi u chat.
                         </p>
+
+                        {submittedBooking.inspirationImage && (
+                          <p className="mt-1.5 text-[11px] leading-relaxed text-[#7D7064]">
+                            Ako si priložila sliku željenog dizajna, pošalji je
+                            direktno u chat nakon što se otvori Instagram ili
+                            WhatsApp.
+                          </p>
+                        )}
 
                         {/* Formatted Message Preview */}
                         <div className="mt-4 rounded-xl border border-[#C59B76]/22 bg-[#FAF7F2]/85 p-3.5">
