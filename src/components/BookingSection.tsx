@@ -29,14 +29,18 @@ import {
   buildBookingMessage,
   buildGoogleCalendarUrl,
   buildWhatsAppBookingUrl,
+  fetchBusyIntervalsForDate,
   formatDateReadable,
   formatDuration,
+  formatEndTime,
   formatMonthYear,
   generateReferenceCode,
   getTodayIso,
+  isSlotOverlappingBusy,
   sendBookingToWebhook,
   toIsoDate,
   WEEKDAYS_SHORT_MON_FIRST,
+  type BusyInterval,
 } from '../utils/bookings';
 import { compressInspirationImage } from '../utils/imageCompression';
 
@@ -78,6 +82,8 @@ export function BookingSection({
   const [viewMonth, setViewMonth] = useState<number>(today.getMonth());
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedTime, setSelectedTime] = useState<string>('');
+  const [remoteBusyIntervals, setRemoteBusyIntervals] = useState<BusyInterval[]>([]);
+  const [isLoadingSlots, setIsLoadingSlots] = useState(false);
 
   // Client form state
   const [clientName, setClientName] = useState('');
@@ -243,6 +249,35 @@ export function BookingSection({
       setViewMonth((m) => m + 1);
     }
   };
+
+  useEffect(() => {
+    if (!selectedDate) {
+      setRemoteBusyIntervals([]);
+      setIsLoadingSlots(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingSlots(true);
+    fetchBusyIntervalsForDate(selectedDate).then((intervals) => {
+      if (cancelled) return;
+      setRemoteBusyIntervals(intervals);
+      setIsLoadingSlots(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (
+      selectedTime &&
+      isSlotOverlappingBusy(selectedTime, totalDuration || 60, remoteBusyIntervals)
+    ) {
+      setSelectedTime('');
+    }
+  }, [selectedTime, totalDuration, remoteBusyIntervals]);
 
   const confirmedSlotsForDate = useMemo(() => {
     if (!selectedDate) return new Set<string>();
@@ -775,15 +810,33 @@ export function BookingSection({
 
                         {selectedDate ? (
                           <>
-                            <p className="mt-2 font-serif text-xl text-[#1F1D1B]">
-                              {formatDateReadable(selectedDate)}
-                            </p>
+                            <div className="mt-2 flex items-center justify-between gap-2">
+                              <p className="font-serif text-xl text-[#1F1D1B]">
+                                {formatDateReadable(selectedDate)}
+                              </p>
+                              {isLoadingSlots && (
+                                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#8E6A49]">
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  <span>Provjera...</span>
+                                </span>
+                              )}
+                            </div>
                             <div className="mt-4 grid grid-cols-2 gap-2.5">
                               {TIME_SLOTS.map((slot) => {
-                                const isBooked = confirmedSlotsForDate.has(slot);
+                                const isBookedLocally = confirmedSlotsForDate.has(slot);
+                                const isBookedCalendar = isSlotOverlappingBusy(
+                                  slot,
+                                  totalDuration || 60,
+                                  remoteBusyIntervals
+                                );
+                                const isBooked = isBookedLocally || isBookedCalendar;
                                 const isPassed = isSlotPassedToday(slot);
                                 const disabled = isBooked || isPassed;
                                 const isChosen = selectedTime === slot;
+                                const endLabel =
+                                  totalDuration > 0
+                                    ? formatEndTime(slot, totalDuration)
+                                    : '';
 
                                 return (
                                   <button
@@ -800,16 +853,25 @@ export function BookingSection({
                                     }`}
                                   >
                                     <span>{slot}</span>
-                                    {isBooked && (
+                                    {isBooked ? (
                                       <span className="text-[10px] uppercase tracking-[0.12em] text-[#B76E79]">
                                         Zauzeto
                                       </span>
-                                    )}
-                                    {!isBooked && isPassed && (
+                                    ) : isPassed ? (
                                       <span className="text-[10px] uppercase tracking-[0.12em] text-[#A29589]">
                                         Prošlo
                                       </span>
-                                    )}
+                                    ) : endLabel ? (
+                                      <span
+                                        className={`text-[10px] ${
+                                          isChosen
+                                            ? 'text-[#DFC3A6]'
+                                            : 'text-[#8A7D70]'
+                                        }`}
+                                      >
+                                        do {endLabel}
+                                      </span>
+                                    ) : null}
                                   </button>
                                 );
                               })}

@@ -189,19 +189,98 @@ export function buildGoogleCalendarUrl(booking: BookingRequest): string {
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
+export interface BusyInterval {
+  start: string; // HH:mm
+  end: string; // HH:mm
+  allDay?: boolean;
+}
+
+const busyCache = new Map<string, { ts: number; intervals: BusyInterval[] }>();
+const BUSY_CACHE_TTL_MS = 60 * 1000;
+
+export function timeToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return -1;
+  return h * 60 + m;
+}
+
+export function formatEndTime(startTime: string, durationMinutes: number): string {
+  const startMin = timeToMinutes(startTime);
+  if (startMin < 0) return '';
+  const endMin = startMin + durationMinutes;
+  const hh = String(Math.floor(endMin / 60) % 24).padStart(2, '0');
+  const mm = String(endMin % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function isSlotOverlappingBusy(
+  slotStart: string,
+  durationMinutes: number,
+  busyIntervals: BusyInterval[]
+): boolean {
+  const s = timeToMinutes(slotStart);
+  if (s < 0) return false;
+  const e = s + Math.max(durationMinutes, 30);
+
+  return busyIntervals.some((b) => {
+    if (b.allDay) return true;
+    const bs = timeToMinutes(b.start);
+    const be = timeToMinutes(b.end);
+    if (bs < 0 || be < 0) return false;
+    return s < be && e > bs;
+  });
+}
+
+export async function fetchBusyIntervalsForDate(
+  isoDate: string
+): Promise<BusyInterval[]> {
+  if (!SALON_CONFIG.webhookUrl || !isoDate) return [];
+
+  const cached = busyCache.get(isoDate);
+  if (cached && Date.now() - cached.ts < BUSY_CACHE_TTL_MS) {
+    return cached.intervals;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 6500);
+
+  try {
+    const url = `${SALON_CONFIG.webhookUrl}?action=busy&date=${encodeURIComponent(isoDate)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      status?: string;
+      busy?: BusyInterval[];
+    };
+    const intervals = Array.isArray(data.busy) ? data.busy : [];
+    busyCache.set(isoDate, { ts: Date.now(), intervals });
+    return intervals;
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
 export async function sendBookingToWebhook(
   booking: BookingRequest
 ): Promise<void> {
   if (!SALON_CONFIG.webhookUrl) return;
 
   const payload = {
+    sifra: booking.referenceCode,
     ime: booking.clientName,
     telefon: booking.phone,
     email: booking.email.trim(),
     usluge: booking.serviceNames.join(', '),
     cijena: `${booking.totalPriceKm} KM`,
     datum: formatDateNumeric(booking.date),
+    isoDatum: booking.date,
     satnica: booking.time,
+    trajanjeMin: booking.totalDurationMinutes,
     napomena: booking.note.trim(),
     slikaBase64: booking.inspirationImage ?? '',
     gcalDates: buildGoogleCalendarDates(
@@ -210,6 +289,9 @@ export async function sendBookingToWebhook(
       booking.totalDurationMinutes
     ),
   };
+
+  // Invalidate busy cache for that date so re-checking reflects updates promptly
+  busyCache.delete(booking.date);
 
   console.log('Webhook poslat:', payload);
 
