@@ -414,6 +414,52 @@ export async function deleteRemoteBooking(
   }
 }
 
+export interface CalendarEventItem {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  start: string; // HH:mm or ''
+  end: string; // HH:mm or ''
+  allDay: boolean;
+  description: string;
+  isSalonBooking: boolean;
+}
+
+export async function fetchCalendarEvents(
+  pin: string
+): Promise<CalendarEventItem[] | null> {
+  if (!SALON_CONFIG.webhookUrl) return null;
+  try {
+    const url = `${SALON_CONFIG.webhookUrl}?action=events&pin=${encodeURIComponent(pin)}`;
+    const res = await fetch(url, { method: 'GET' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      status?: string;
+      events?: CalendarEventItem[];
+    };
+    if (data.status !== 'ok' || !Array.isArray(data.events)) return null;
+    return data.events;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteCalendarEvent(
+  eventId: string,
+  pin: string
+): Promise<boolean> {
+  if (!SALON_CONFIG.webhookUrl || !eventId) return false;
+  try {
+    const url = `${SALON_CONFIG.webhookUrl}?action=deleteEvent&eventId=${encodeURIComponent(eventId)}&pin=${encodeURIComponent(pin)}`;
+    const res = await fetch(url, { method: 'GET' });
+    const data = (await res.json()) as { status?: string };
+    busyCache.clear();
+    return data.status === 'ok';
+  } catch {
+    return false;
+  }
+}
+
 export async function blockRemoteCalendar(params: {
   pin: string;
   date: string;

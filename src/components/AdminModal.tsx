@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Calendar,
+  CalendarDays,
   CalendarOff,
   CalendarPlus,
   Check,
@@ -25,12 +27,15 @@ import type { BookingRequest, BookingStatus } from '../types/salon';
 import {
   blockRemoteCalendar,
   buildGoogleCalendarUrl,
+  deleteCalendarEvent,
   deleteRemoteBooking,
+  fetchCalendarEvents,
   fetchRemoteBookings,
   formatDateReadable,
   formatDuration,
   getTodayIso,
   updateRemoteBookingStatus,
+  type CalendarEventItem,
 } from '../utils/bookings';
 
 interface AdminModalProps {
@@ -115,6 +120,7 @@ export function AdminModal({
   const [pinInput, setPinInput] = useState('');
   const [activePin, setActivePin] = useState('');
   const [pinError, setPinError] = useState(false);
+  const [activeView, setActiveView] = useState<'requests' | 'schedule'>('requests');
   const [statusFilter, setStatusFilter] = useState<'all' | BookingStatus>('all');
   const [copiedReplyId, setCopiedReplyId] = useState<string | null>(null);
   const [zoomedPhoto, setZoomedPhoto] = useState<{
@@ -125,9 +131,18 @@ export function AdminModal({
 
   // Live server sync state
   const [remoteBookings, setRemoteBookings] = useState<BookingRequest[] | null>(null);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[] | null>(null);
   const [isLoadingRemote, setIsLoadingRemote] = useState(false);
   const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
+  const [busyEventId, setBusyEventId] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  // Confirmation modal state to prevent accidental deletion on mobile
+  const [confirmDialog, setConfirmDialog] = useState<
+    | { type: 'booking'; booking: BookingRequest }
+    | { type: 'calendarEvent'; event: CalendarEventItem }
+    | null
+  >(null);
 
   // Manual calendar block form state
   const [showBlockForm, setShowBlockForm] = useState(false);
@@ -147,10 +162,14 @@ export function AdminModal({
 
   const syncFromServer = useCallback(async (pinToUse: string) => {
     setIsLoadingRemote(true);
-    const list = await fetchRemoteBookings(pinToUse);
+    const [list, events] = await Promise.all([
+      fetchRemoteBookings(pinToUse),
+      fetchCalendarEvents(pinToUse),
+    ]);
     if (list !== null) {
       setRemoteBookings(list);
     }
+    setCalendarEvents(events);
     setIsLoadingRemote(false);
   }, []);
 
@@ -161,7 +180,9 @@ export function AdminModal({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (zoomedPhoto) {
+        if (confirmDialog) {
+          setConfirmDialog(null);
+        } else if (zoomedPhoto) {
           setZoomedPhoto(null);
         } else {
           onClose();
@@ -173,7 +194,7 @@ export function AdminModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose, zoomedPhoto]);
+  }, [open, onClose, zoomedPhoto, confirmDialog]);
 
   useEffect(() => {
     if (open && unlocked && activePin) {
@@ -238,6 +259,7 @@ export function AdminModal({
             : prev
         );
         onCalendarMutated();
+        void syncFromServer(activePin);
         showFeedback(
           `Termin za ${booking.clientName} je potvrđen, upisan u Google Kalendar i klijentkinji je poslat email.`
         );
@@ -267,6 +289,10 @@ export function AdminModal({
               )
             : prev
         );
+        if (booking.status === 'confirmed') {
+          onCalendarMutated();
+          void syncFromServer(activePin);
+        }
         showFeedback(
           `Zahtjev za ${booking.clientName} je odbijen i klijentkinji je poslat email.`
         );
@@ -279,7 +305,7 @@ export function AdminModal({
     setBusyBookingId(null);
   };
 
-  const handleDelete = async (booking: BookingRequest) => {
+  const executeDeleteBooking = async (booking: BookingRequest) => {
     setBusyBookingId(booking.id);
     if (booking.fromServer) {
       await deleteRemoteBooking(booking.id, booking.token, activePin);
@@ -287,15 +313,46 @@ export function AdminModal({
         prev ? prev.filter((b) => b.id !== booking.id) : prev
       );
       onCalendarMutated();
+      void syncFromServer(activePin);
       showFeedback(
         booking.status === 'confirmed'
-          ? 'Zahtjev i događaj u Google Kalendaru su uklonjeni.'
-          : 'Zahtjev je obrisan.'
+          ? 'Termin je otkazan i satnica je ponovo slobodna u Google Kalendaru.'
+          : 'Zahtjev je trajno obrisan.'
       );
     } else {
       onDeleteBooking(booking.id);
+      showFeedback('Zahtjev je obrisan.');
     }
     setBusyBookingId(null);
+  };
+
+  const executeDeleteCalendarEvent = async (event: CalendarEventItem) => {
+    setBusyEventId(event.id);
+    const ok = await deleteCalendarEvent(event.id, activePin);
+    if (ok) {
+      setCalendarEvents((prev) =>
+        prev ? prev.filter((ev) => ev.id !== event.id) : prev
+      );
+      onCalendarMutated();
+      void syncFromServer(activePin);
+      showFeedback(
+        `Termin „${event.title}“ (${formatDateReadable(event.date)}) je uklonjen iz Google Kalendara i satnica je slobodna.`
+      );
+    } else {
+      showFeedback('Brisanje iz Google Kalendara nije uspjelo. Pokušajte ponovo.');
+    }
+    setBusyEventId(null);
+  };
+
+  const handleConfirmDeleteAction = async () => {
+    if (!confirmDialog) return;
+    const current = confirmDialog;
+    setConfirmDialog(null);
+    if (current.type === 'booking') {
+      await executeDeleteBooking(current.booking);
+    } else {
+      await executeDeleteCalendarEvent(current.event);
+    }
   };
 
   const handleManualBlockSubmit = async (e: React.FormEvent) => {
@@ -319,6 +376,7 @@ export function AdminModal({
       setShowBlockForm(false);
       setBlockTitle('');
       onCalendarMutated();
+      void syncFromServer(activePin);
       showFeedback(
         blockAllDay
           ? `Datum ${formatDateReadable(blockDate)} je zatvoren u Google Kalendaru.`
@@ -355,6 +413,17 @@ export function AdminModal({
     statusFilter === 'all'
       ? mergedBookings
       : mergedBookings.filter((b) => b.status === statusFilter);
+
+  const groupedCalendarEvents = useMemo(() => {
+    if (!calendarEvents) return [];
+    const map = new Map<string, CalendarEventItem[]>();
+    calendarEvents.forEach((ev) => {
+      const existing = map.get(ev.date) ?? [];
+      existing.push(ev);
+      map.set(ev.date, existing);
+    });
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }, [calendarEvents]);
 
   return (
     <>
@@ -493,9 +562,75 @@ export function AdminModal({
                 </form>
               ) : (
                 <div className="flex-1 overflow-y-auto">
-                  {/* Stats, Filter & Quick Block Bar */}
-                  <div className="border-b border-[#C59B76]/18 bg-[#EFE6DD]/45 px-5 sm:px-6 py-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
+                  {/* Stats, Mode Switcher & Quick Block Bar */}
+                  <div className="border-b border-[#C59B76]/18 bg-[#EFE6DD]/45 px-5 sm:px-6 py-4 space-y-3.5">
+                    {/* Primary View Switcher: Zahtjevi vs Raspored (Kalendar) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="inline-flex rounded-full border border-[#C59B76]/35 bg-[#FAF7F2] p-1">
+                        <button
+                          type="button"
+                          onClick={() => setActiveView('requests')}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                            activeView === 'requests'
+                              ? 'bg-[#1F1D1B] text-[#FAF7F2]'
+                              : 'text-[#5F554B] hover:text-[#1F1D1B]'
+                          }`}
+                        >
+                          <span>Zahtjevi</span>
+                          {counts.pending > 0 && (
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                activeView === 'requests'
+                                  ? 'bg-[#C59B76] text-[#141210]'
+                                  : 'bg-[#C59B76]/25 text-[#7A5635]'
+                              }`}
+                            >
+                              {counts.pending}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveView('schedule')}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                            activeView === 'schedule'
+                              ? 'bg-[#1F1D1B] text-[#FAF7F2]'
+                              : 'text-[#5F554B] hover:text-[#1F1D1B]'
+                          }`}
+                        >
+                          <CalendarDays className="h-3.5 w-3.5 text-[#C59B76]" />
+                          <span>
+                            Raspored
+                            {calendarEvents !== null
+                              ? ` (${calendarEvents.length})`
+                              : ''}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] text-[#7A6D60]">
+                          <Cloud className="h-3.5 w-3.5 text-[#3F7A54]" />
+                          {remoteBookings !== null
+                            ? 'Sinhronizovano sa kalendarom'
+                            : 'Lokalni prikaz'}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => setShowBlockForm((v) => !v)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#1F1D1B] px-3.5 py-1.5 text-[11px] font-medium text-[#FAF7F2] hover:bg-[#312C28] cursor-pointer"
+                        >
+                          <CalendarOff className="h-3.5 w-3.5 text-[#DFC3A6]" />
+                          <span>
+                            {showBlockForm ? 'Zatvori' : 'Blokiraj termin / dan'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Sub-filters for Zahtjevi view */}
+                    {activeView === 'requests' && (
                       <div className="flex flex-wrap gap-1.5">
                         {(
                           [
@@ -528,27 +663,7 @@ export function AdminModal({
                           </button>
                         ))}
                       </div>
-
-                      <div className="flex items-center gap-2.5">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] text-[#7A6D60]">
-                          <Cloud className="h-3.5 w-3.5 text-[#3F7A54]" />
-                          {remoteBookings !== null
-                            ? 'Sinhronizovano sa kalendarom'
-                            : 'Lokalni prikaz'}
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={() => setShowBlockForm((v) => !v)}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[#1F1D1B] px-3.5 py-1.5 text-[11px] font-medium text-[#FAF7F2] hover:bg-[#312C28] cursor-pointer"
-                        >
-                          <CalendarOff className="h-3.5 w-3.5 text-[#DFC3A6]" />
-                          <span>
-                            {showBlockForm ? 'Zatvori' : 'Blokiraj termin / dan'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
+                    )}
 
                     {/* Manual Calendar Block Form */}
                     <AnimatePresence>
@@ -676,7 +791,109 @@ export function AdminModal({
                     )}
                   </div>
 
-                  {/* Bookings List */}
+                  {/* Content: Zahtjevi OR Raspored (Kalendar) */}
+                  {activeView === 'schedule' ? (
+                    <div className="p-5 sm:p-6 space-y-5">
+                      {isLoadingRemote && calendarEvents === null ? (
+                        <div className="flex items-center justify-center gap-2 py-12 text-sm text-[#7B6E62]">
+                          <Loader2 className="h-4 w-4 animate-spin text-[#C59B76]" />
+                          <span>Učitavanje rasporeda iz Google Kalendara...</span>
+                        </div>
+                      ) : calendarEvents === null ? (
+                        <div className="rounded-2xl border border-dashed border-[#C59B76]/40 bg-[#FFFDF9] p-8 text-center">
+                          <CalendarDays className="mx-auto h-7 w-7 text-[#C59B76]" />
+                          <p className="mt-3 text-sm font-medium text-[#1F1D1B]">
+                            Raspored iz Google Kalendara trenutno nije sinhronizovan
+                          </p>
+                          <p className="mt-1 text-xs text-[#7B6E62] max-w-md mx-auto">
+                            Kliknite „Osvježi“ u gornjem uglu. Ako ste upravo ažurirali sajt, objavite novu verziju Google skripte (Code.gs).
+                          </p>
+                        </div>
+                      ) : groupedCalendarEvents.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-[#C59B76]/35 bg-[#FFFDF9] py-12 text-center text-sm text-[#7B6E62]">
+                          Trenutno nema zakazanih niti blokiranih termina u narednih 60 dana.
+                        </div>
+                      ) : (
+                        groupedCalendarEvents.map(([dateIso, eventsForDay]) => (
+                          <div key={dateIso} className="space-y-2.5">
+                            <div className="flex items-center gap-2">
+                              <Calendar className="h-4 w-4 text-[#C59B76]" />
+                              <h4 className="font-serif text-lg font-medium text-[#1F1D1B]">
+                                {formatDateReadable(dateIso)}
+                              </h4>
+                            </div>
+
+                            <div className="space-y-2.5">
+                              {eventsForDay.map((ev) => {
+                                const isEvBusy = busyEventId === ev.id;
+                                return (
+                                  <div
+                                    key={ev.id}
+                                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-[#C59B76]/25 bg-[#FFFDF9] p-4 shadow-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {ev.allDay ? (
+                                          <span className="inline-flex items-center rounded-full border border-[#B76E79]/40 bg-[#B76E79]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#8C3D49]">
+                                            Cijeli dan
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center gap-1 rounded-full border border-[#C59B76]/35 bg-[#FAF7F2] px-2.5 py-0.5 text-xs font-semibold text-[#1F1D1B]">
+                                            <Clock className="h-3 w-3 text-[#C59B76]" />
+                                            {ev.start} – {ev.end}
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                            ev.isSalonBooking
+                                              ? 'border-[#4E8360]/30 bg-[#4E8360]/10 text-[#2F6241]'
+                                              : 'border-[#C59B76]/30 bg-[#EFE6DD]/70 text-[#6B5B4B]'
+                                          }`}
+                                        >
+                                          {ev.isSalonBooking
+                                            ? 'Termin sa sajta'
+                                            : 'Ručni unos / Kalendar'}
+                                        </span>
+                                      </div>
+
+                                      <p className="mt-1.5 text-sm font-semibold text-[#1F1D1B] break-words">
+                                        {ev.title}
+                                      </p>
+
+                                      {ev.description && (
+                                        <p className="mt-1 text-xs text-[#6B6056] whitespace-pre-line line-clamp-3">
+                                          {ev.description}
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      disabled={isEvBusy}
+                                      onClick={() =>
+                                        setConfirmDialog({
+                                          type: 'calendarEvent',
+                                          event: ev,
+                                        })
+                                      }
+                                      className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-full border border-[#B76E79]/45 bg-[#B76E79]/10 px-3.5 py-2 text-xs font-medium text-[#8C3D49] transition-colors hover:bg-[#B76E79]/20 disabled:opacity-40 cursor-pointer"
+                                    >
+                                      {isEvBusy ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      )}
+                                      <span>Oslobodi / Obriši</span>
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  ) : (
                   <div className="p-5 sm:p-6 space-y-4">
                     {isLoadingRemote && mergedBookings.length === 0 ? (
                       <div className="flex items-center justify-center gap-2 py-12 text-sm text-[#7B6E62]">
@@ -885,11 +1102,16 @@ export function AdminModal({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleDelete(booking)}
+                                onClick={() =>
+                                  setConfirmDialog({
+                                    type: 'booking',
+                                    booking,
+                                  })
+                                }
                                 aria-label="Obriši zahtjev"
                                 title={
                                   booking.status === 'confirmed' && booking.fromServer
-                                    ? 'Ukloni zahtjev i oslobodi termin u kalendaru'
+                                    ? 'Otkaži zahtjev i oslobodi termin u kalendaru'
                                     : 'Obriši zahtjev'
                                 }
                                 className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#9D8E80] transition-colors hover:bg-[#B76E79]/15 hover:text-[#8C3D49] disabled:opacity-40 cursor-pointer"
@@ -902,8 +1124,105 @@ export function AdminModal({
                       })
                     )}
                   </div>
+                  )}
                 </div>
               )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* In-App Confirmation Dialog for Safe Deletion / Cancellation */}
+      <AnimatePresence>
+        {confirmDialog && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setConfirmDialog(null)}
+            className="fixed inset-0 z-[110] flex items-center justify-center bg-[#0A0A0A]/75 p-4 backdrop-blur-sm"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="Potvrda brisanja"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 6 }}
+              transition={{ duration: 0.2 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-[24px] border border-[#C59B76]/40 bg-[#FAF7F2] p-6 shadow-2xl"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#B76E79]/16 text-[#8C3D49]">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <h4 className="font-serif text-xl font-medium text-[#1F1D1B] leading-snug">
+                  {confirmDialog.type === 'calendarEvent'
+                    ? 'Oslobodi termin u kalendaru?'
+                    : confirmDialog.booking.status === 'confirmed'
+                      ? 'Otkaži i oslobodi termin?'
+                      : 'Obriši zahtjev?'}
+                </h4>
+              </div>
+
+              <p className="mt-3.5 text-xs leading-relaxed text-[#5E544B]">
+                {confirmDialog.type === 'calendarEvent' ? (
+                  <>
+                    Događaj{' '}
+                    <strong className="text-[#1F1D1B]">
+                      „{confirmDialog.event.title}“
+                    </strong>{' '}
+                    ({formatDateReadable(confirmDialog.event.date)}
+                    {confirmDialog.event.allDay
+                      ? ', cijeli dan'
+                      : `, ${confirmDialog.event.start}–${confirmDialog.event.end}`}
+                    ) biće uklonjen iz Google Kalendara i taj period će odmah
+                    ponovo biti slobodan za zakazivanje.
+                  </>
+                ) : confirmDialog.booking.status === 'confirmed' ? (
+                  <>
+                    Termin za{' '}
+                    <strong className="text-[#1F1D1B]">
+                      {confirmDialog.booking.clientName}
+                    </strong>{' '}
+                    ({formatDateReadable(confirmDialog.booking.date)} u{' '}
+                    {confirmDialog.booking.time}) biće uklonjen iz evidencije i
+                    Google Kalendara, pa će satnica odmah ponovo biti slobodna
+                    na sajtu.
+                  </>
+                ) : (
+                  <>
+                    Zahtjev za{' '}
+                    <strong className="text-[#1F1D1B]">
+                      {confirmDialog.booking.clientName}
+                    </strong>{' '}
+                    (#{confirmDialog.booking.referenceCode}) biće trajno uklonjen
+                    sa liste.
+                  </>
+                )}
+              </p>
+
+              <div className="mt-5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDialog(null)}
+                  className="rounded-full border border-[#C59B76]/35 bg-[#FFFDF9] px-4 py-2 text-xs font-medium text-[#5E544B] hover:bg-[#EFE6DD] cursor-pointer"
+                >
+                  Odustani
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmDeleteAction()}
+                  className="rounded-full bg-[#8C3D49] px-4 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-[#75313B] cursor-pointer"
+                >
+                  {confirmDialog.type === 'calendarEvent' ||
+                  confirmDialog.booking.status === 'confirmed'
+                    ? 'Da, oslobodi termin'
+                    : 'Da, obriši'}
+                </button>
+              </div>
             </motion.div>
           </motion.div>
         )}

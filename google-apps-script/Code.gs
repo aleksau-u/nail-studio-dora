@@ -150,6 +150,14 @@ function doGet(e) {
     return handleBlockCalendar_(params);
   }
 
+  if (action === 'events') {
+    return handleListCalendarEvents_(params.pin || '');
+  }
+
+  if (action === 'deleteEvent') {
+    return handleDeleteCalendarEvent_(params.eventId || '', params.pin || '');
+  }
+
   return jsonResponse_({ status: 'ok', service: SALON_NAME });
 }
 
@@ -335,6 +343,11 @@ function handleRejectBooking_(bookingId, token, format) {
       : htmlPage_('Zahtjev je već odbijen', 'Klijentkinja je već obaviještena.', '#8E6A49');
   }
 
+  if (record.status === 'confirmed') {
+    removeMatchingCalendarEvent_(record);
+    record.calendarEventId = '';
+  }
+
   record.status = 'rejected';
   props.setProperty(bookingId, JSON.stringify(record));
 
@@ -384,15 +397,136 @@ function handleDeleteBooking_(bookingId, token, pin) {
     return jsonResponse_({ status: 'error', message: 'Neispravan ključ.' });
   }
 
-  if (record.calendarEventId) {
-    try {
-      var ev = CalendarApp.getDefaultCalendar().getEventById(record.calendarEventId);
-      if (ev) ev.deleteEvent();
-    } catch (ignore) {}
-  }
+  removeMatchingCalendarEvent_(record);
 
   props.deleteProperty(bookingId);
   return jsonResponse_({ status: 'ok', deleted: true });
+}
+
+/**
+ * Vraća sve buduće događaje iz Google Kalendara (narednih 60 dana) za tab "Raspored"
+ */
+function handleListCalendarEvents_(pin) {
+  if (String(pin) !== ADMIN_PIN) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+
+  try {
+    var now = new Date();
+    var start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+    var end = new Date(start.getTime() + 60 * 24 * 60 * 60 * 1000);
+
+    var calendar = CalendarApp.getDefaultCalendar();
+    var events = calendar.getEvents(start, end);
+    var list = [];
+
+    for (var i = 0; i < events.length; i++) {
+      var ev = events[i];
+      var isAllDay = ev.isAllDayEvent();
+      var startTime = isAllDay ? ev.getAllDayStartDate() : ev.getStartTime();
+      var endTime = isAllDay ? ev.getAllDayEndDate() : ev.getEndTime();
+      var desc = ev.getDescription() || '';
+
+      list.push({
+        id: ev.getId(),
+        title: ev.getTitle() || 'Zauzeto',
+        date: Utilities.formatDate(startTime, TIMEZONE, 'yyyy-MM-dd'),
+        start: isAllDay ? '' : Utilities.formatDate(startTime, TIMEZONE, 'HH:mm'),
+        end: isAllDay ? '' : Utilities.formatDate(endTime, TIMEZONE, 'HH:mm'),
+        allDay: isAllDay,
+        description: desc,
+        isSalonBooking: desc.indexOf('Šifra zahtjeva:') !== -1
+      });
+    }
+
+    return jsonResponse_({ status: 'ok', events: list });
+  } catch (err) {
+    Logger.log('handleListCalendarEvents_ greška: ' + err);
+    return jsonResponse_({ status: 'error', events: [], message: String(err) });
+  }
+}
+
+/**
+ * Briše konkretan događaj iz Google Kalendara (oslobađa termin na sajtu)
+ * i uklanja povezani zahtjev iz evidencije ako postoji.
+ */
+function handleDeleteCalendarEvent_(eventId, pin) {
+  if (String(pin) !== ADMIN_PIN) {
+    return jsonResponse_({ status: 'error', message: 'Neispravan PIN.' });
+  }
+  if (!eventId) {
+    return jsonResponse_({ status: 'error', message: 'Nedostaje ID događaja.' });
+  }
+
+  try {
+    var calendar = CalendarApp.getDefaultCalendar();
+    var ev = calendar.getEventById(eventId);
+    var desc = '';
+
+    if (ev) {
+      desc = ev.getDescription() || '';
+      ev.deleteEvent();
+    }
+
+    // Uskladi i sačuvane zahtjeve u ScriptProperties da ne ostanu kao "Potvrđeno"
+    var props = PropertiesService.getScriptProperties();
+    var all = props.getProperties();
+    var keys = Object.keys(all);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf('req_') !== 0) continue;
+      try {
+        var rec = JSON.parse(all[keys[i]]);
+        var matchesId = rec.calendarEventId && rec.calendarEventId === eventId;
+        var matchesCode = rec.sifra && desc.indexOf('#' + rec.sifra) !== -1;
+        if (matchesId || matchesCode) {
+          props.deleteProperty(keys[i]);
+        }
+      } catch (ignore) {}
+    }
+
+    return jsonResponse_({ status: 'ok', deleted: true });
+  } catch (err) {
+    Logger.log('handleDeleteCalendarEvent_ greška: ' + err);
+    return jsonResponse_({ status: 'error', message: String(err) });
+  }
+}
+
+/**
+ * Briše događaj iz Google Kalendara za dati zahtjev (preko ID-a ili fallback pretragom po šifri/terminu)
+ */
+function removeMatchingCalendarEvent_(record) {
+  try {
+    var calendar = CalendarApp.getDefaultCalendar();
+    if (record.calendarEventId) {
+      var ev = calendar.getEventById(record.calendarEventId);
+      if (ev) {
+        ev.deleteEvent();
+        return;
+      }
+    }
+
+    // Fallback za starije potvrđene termine bez sačuvanog calendarEventId
+    var startEnd = parseStartEnd_(record);
+    var dayStart = new Date(startEnd.start.getFullYear(), startEnd.start.getMonth(), startEnd.start.getDate(), 0, 0, 0);
+    var dayEnd = new Date(startEnd.start.getFullYear(), startEnd.start.getMonth(), startEnd.start.getDate(), 23, 59, 59);
+    var events = calendar.getEvents(dayStart, dayEnd);
+    for (var i = 0; i < events.length; i++) {
+      var candidate = events[i];
+      var desc = candidate.getDescription() || '';
+      if (record.sifra && desc.indexOf('#' + record.sifra) !== -1) {
+        candidate.deleteEvent();
+        return;
+      }
+      if (
+        record.ime &&
+        candidate.getTitle().indexOf(record.ime) !== -1 &&
+        Math.abs(candidate.getStartTime().getTime() - startEnd.start.getTime()) < 5 * 60 * 1000
+      ) {
+        candidate.deleteEvent();
+        return;
+      }
+    }
+  } catch (ignore) {}
 }
 
 /**
