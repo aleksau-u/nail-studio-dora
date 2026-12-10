@@ -86,8 +86,8 @@ export function Hero({ onBookClick, onMenuClick }: HeroProps) {
           transition={{ duration: 0.75, delay: 0.2, ease: [0.22, 1, 0.36, 1] }}
           className="mx-auto mt-6 max-w-xl text-[15.5px] sm:text-lg leading-relaxed text-[#595048] font-light"
         >
-          Pažljivo oblikovani nokti, postojani materijali i individualan pristup u
-          studiju <span className="font-medium text-[#1F1D1B]">Teodore</span>.
+          Pažljivo oblikovani nokti, postojani materijali i individualan pristup u{' '}
+          <span className="font-medium text-[#1F1D1B]">Dora Nail studiu</span>.
         </motion.p>
 
         {/* Primary & Secondary CTAs */}

@@ -211,15 +211,17 @@ export async function sendBookingToWebhook(
     ),
   };
 
+  console.log('Webhook poslat:', payload);
+
   try {
     await fetch(SALON_CONFIG.webhookUrl, {
       method: 'POST',
       mode: 'no-cors',
-      headers: { 'Content-Type': 'text/plain' },
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload),
     });
-  } catch {
-    // Silent non-blocking fallback so Instagram/WhatsApp handoff is never disrupted
+  } catch (err) {
+    console.error('Webhook greška:', err);
   }
 }
 
