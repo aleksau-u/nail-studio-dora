@@ -17,7 +17,7 @@ export const SALON_CONFIG = {
   phoneHref: 'tel:+38766257621',
   email: 'nailstudiodora.tb@gmail.com',
   webhookUrl:
-    'https://script.google.com/macros/s/AKfycbyI6Tn3z7IBW0ZlqVPBJRHOp_Mup3nRROd3f7FaCI4Mmk227C1k9mkHA2sNzMa1_nlM/exec',
+    'https://script.google.com/macros/s/AKfycbyI6Tn3z7lBW0ZlqVPBJRHOp_Mup3nRROd3f7FaCI4Mmk227C1k9mkHA2sNzMa1_nlM/exec',
   adminPin: '1234',
   googleMapsEmbedUrl:
     'https://maps.google.com/maps?q=Dobrovolja%C4%8Dka%206%2C%20Trebinje&t=&z=16&ie=UTF8&iwloc=&output=embed',
