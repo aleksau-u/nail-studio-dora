@@ -167,7 +167,6 @@ export function App() {
           onClearServices={handleClearServices}
           existingBookings={bookings}
           onSubmitBooking={handleSubmitBooking}
-          onNotify={showToast}
         />
       </main>
 

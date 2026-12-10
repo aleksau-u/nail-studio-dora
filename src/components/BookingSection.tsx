@@ -11,9 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Copy,
   ImagePlus,
-  Instagram,
   Loader2,
   Mail,
   MessageCircle,
@@ -52,56 +50,14 @@ interface BookingSectionProps {
   onClearServices: () => void;
   existingBookings: BookingRequest[];
   onSubmitBooking: (booking: BookingRequest) => void;
-  onNotify: (message: string, durationMs?: number) => void;
 }
 
 const STEPS = [
   { num: 1, label: 'Tretmani' },
   { num: 2, label: 'Datum i satnica' },
   { num: 3, label: 'Vaši podaci' },
-  { num: 4, label: 'Slanje zahtjeva' },
+  { num: 4, label: 'Potvrda' },
 ] as const;
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (navigator.clipboard && window.isSecureContext) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback below for iOS Safari and restricted contexts
-    }
-  }
-  try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.top = '0';
-    textarea.style.left = '-9999px';
-    textarea.style.opacity = '0';
-    textarea.style.fontSize = '16px';
-    document.body.appendChild(textarea);
-
-    const selection = document.getSelection();
-    const prevRange =
-      selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-
-    textarea.focus();
-    textarea.select();
-    textarea.setSelectionRange(0, text.length);
-
-    const ok = document.execCommand('copy');
-    document.body.removeChild(textarea);
-
-    if (prevRange && selection) {
-      selection.removeAllRanges();
-      selection.addRange(prevRange);
-    }
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 export function BookingSection({
   selectedServiceIds,
@@ -111,7 +67,6 @@ export function BookingSection({
   onClearServices,
   existingBookings,
   onSubmitBooking,
-  onNotify,
 }: BookingSectionProps) {
   const today = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => getTodayIso(), []);
@@ -146,8 +101,6 @@ export function BookingSection({
   // Submitted confirmation state
   const [submittedBooking, setSubmittedBooking] =
     useState<BookingRequest | null>(null);
-  const [copiedFeedback, setCopiedFeedback] = useState<string | null>(null);
-  const [manualCopied, setManualCopied] = useState(false);
 
   const lastNavNonceRef = useRef(navSignal.nonce);
 
@@ -162,16 +115,12 @@ export function BookingSection({
       if (navSignal.mode === 'jump-to-step2') {
         if (step === 4) {
           setSubmittedBooking(null);
-          setCopiedFeedback(null);
-          setManualCopied(false);
           setSelectedDate('');
           setSelectedTime('');
         }
         setStep(2);
       } else if (navSignal.mode === 'reset-if-completed' && step === 4) {
         setSubmittedBooking(null);
-        setCopiedFeedback(null);
-        setManualCopied(false);
         setSelectedDate('');
         setSelectedTime('');
         setClientName('');
@@ -398,34 +347,6 @@ export function BookingSection({
     [submittedBooking]
   );
 
-  const handleSendViaInstagram = async () => {
-    if (!formattedMessage) return;
-    await copyTextToClipboard(formattedMessage);
-    const feedbackText =
-      'Tekst zahtjeva je kopiran! Sada u Instagram poruci samo pritisni Zalijepi (Paste) i pošalji.';
-    setCopiedFeedback(feedbackText);
-    onNotify(feedbackText, 5000);
-    window.setTimeout(() => {
-      setCopiedFeedback((prev) => (prev === feedbackText ? null : prev));
-    }, 6000);
-    window.setTimeout(() => {
-      window.open(SALON_CONFIG.instagramDmUrl, '_blank', 'noopener,noreferrer');
-    }, 600);
-  };
-
-  const handleManualCopyInstagram = async () => {
-    if (!formattedMessage) return;
-    await copyTextToClipboard(formattedMessage);
-    setManualCopied(true);
-    const feedbackText =
-      'Tekst zahtjeva je kopiran! Sada u Instagram poruci samo pritisni Zalijepi (Paste) i pošalji.';
-    setCopiedFeedback(feedbackText);
-    onNotify(feedbackText, 4000);
-    window.setTimeout(() => {
-      setManualCopied(false);
-    }, 3000);
-  };
-
   const handleResetFlow = () => {
     onClearServices();
     setSelectedDate('');
@@ -439,9 +360,17 @@ export function BookingSection({
     setImageError('');
     setFormError('');
     setSubmittedBooking(null);
-    setCopiedFeedback(null);
-    setManualCopied(false);
     setStep(1);
+
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById('zakazivanje');
+      if (!el) return;
+      const elementTop = el.getBoundingClientRect().top + window.scrollY;
+      window.scrollTo({
+        top: Math.max(0, elementTop - 88),
+        behavior: 'smooth',
+      });
+    });
   };
 
   const progressPercent = ((step - 1) / (STEPS.length - 1)) * 100;
@@ -1232,14 +1161,14 @@ export function BookingSection({
                         className="inline-flex items-center justify-center gap-2 rounded-full bg-[#1F1D1B] px-7 py-4 text-xs font-medium uppercase tracking-[0.15em] text-[#FAF7F2] shadow-[0_14px_30px_rgba(31,29,27,0.18)] transition-colors hover:bg-[#312C27] disabled:opacity-50 cursor-pointer"
                       >
                         <Send className="h-3.5 w-3.5 text-[#DFC3A6]" />
-                        <span>Pripremi zahtjev za termin</span>
+                        <span>Pošalji zahtjev za termin</span>
                       </motion.button>
                     </div>
                   </form>
                 </motion.div>
               )}
 
-              {/* STEP 4: PENDING CONFIRMATION & 2-BUTTON HANDOFF (INSTAGRAM + WHATSAPP ONLY) */}
+              {/* STEP 4: CLEAN CONFIRMATION + GOOGLE CALENDAR + OPTIONAL WHATSAPP */}
               {step === 4 && submittedBooking && (
                 <motion.div
                   key="step-4"
@@ -1247,246 +1176,147 @@ export function BookingSection({
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.35 }}
+                  className="mx-auto max-w-2xl"
                 >
-                  {/* Pending Status Hero Banner */}
+                  {/* Clean Confirmation Header */}
                   <div className="flex flex-col items-center text-center">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-full border border-[#C59B76]/50 bg-gradient-to-br from-[#F7E9D7] to-[#EFE6DD] text-[#9A6F47] shadow-sm">
-                      <Clock className="h-6 w-6" />
+                    <div className="flex h-16 w-16 items-center justify-center rounded-full border border-[#3F7A54]/35 bg-gradient-to-br from-[#EDF6F0] to-[#F6EFE6] text-[#2F6A44] shadow-sm">
+                      <CheckCircle2 className="h-8 w-8" strokeWidth={1.75} />
                     </div>
 
-                    <div className="mt-4 inline-flex items-center gap-2 rounded-full border border-[#C59B76]/55 bg-[#C59B76]/15 px-4 py-1.5 text-xs font-semibold text-[#7A5432]">
-                      <span className="h-2 w-2 rounded-full bg-[#C59B76] animate-pulse" />
-                      <span>Zahtjev spreman – čeka potvrdu salona</span>
-                    </div>
-
-                    <h3 className="mt-4 font-serif text-3xl sm:text-4xl font-normal text-[#1F1D1B]">
-                      Hvala, {submittedBooking.clientName.split(' ')[0]}!
+                    <h3 className="mt-5 font-serif text-3xl sm:text-4xl font-normal text-[#1F1D1B] leading-tight">
+                      Zahtjev za termin je uspješno poslat!
                     </h3>
-                    <p className="mt-2 max-w-xl text-sm leading-relaxed text-[#5F554B] font-light">
-                      Vaš zahtjev je zabilježen pod oznakom{' '}
-                      <strong className="font-mono font-semibold text-[#1F1D1B]">
-                        #{submittedBooking.referenceCode}
+
+                    <p className="mt-3 max-w-xl text-sm sm:text-[15px] leading-relaxed text-[#5F554B] font-light">
+                      {SALON_CONFIG.ownerName} je dobila sve tvoje podatke i sliku
+                      inspiracije na email, a tebi smo poslali pregled termina na{' '}
+                      <strong className="font-medium text-[#1F1D1B] break-all">
+                        {submittedBooking.email}
                       </strong>
-                      . <strong>Termin nije automatski zaključan</strong> — izaberite
-                      jedan od načina ispod da jednim klikom pošaljete zahtjev{' '}
-                      {SALON_CONFIG.ownerName === 'Teodora'
-                        ? 'Teodori'
-                        : SALON_CONFIG.ownerName}{' '}
-                      radi konačne potvrde.
+                      . Uskoro će ti potvrditi termin putem poruke ili poziva.
                     </p>
                   </div>
 
-                  {/* Summary Card + 2-Button Action Panel */}
-                  <div className="mt-8 grid gap-6 lg:grid-cols-12">
-                    {/* Summary Details Card */}
-                    <div className="lg:col-span-6 rounded-2xl border border-[#C59B76]/32 bg-[#FFFDF9] p-5 sm:p-6 shadow-xs">
-                      <div className="flex items-center justify-between border-b border-[#C59B76]/18 pb-3.5">
-                        <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#8E6A49]">
-                          Detalji zahtjeva
-                        </span>
-                        <span className="font-mono text-xs font-semibold text-[#1F1D1B]">
-                          #{submittedBooking.referenceCode}
-                        </span>
+                  {/* Appointment Summary Card */}
+                  <div className="mt-7 rounded-2xl border border-[#C59B76]/32 bg-[#FFFDF9] p-5 sm:p-7 shadow-xs">
+                    <div className="flex items-center justify-between gap-2 border-b border-[#C59B76]/18 pb-3.5">
+                      <span className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#8E6A49]">
+                        Pregled zakazanog termina
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap rounded-full border border-[#C59B76]/35 bg-[#FAF7F2] px-3 py-1 font-mono text-xs font-semibold text-[#1F1D1B]">
+                        #{submittedBooking.referenceCode}
+                      </span>
+                    </div>
+
+                    <dl className="mt-4 space-y-3 text-sm">
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[#776B5F]">Usluga</dt>
+                        <dd className="font-medium text-[#1F1D1B] text-right">
+                          {submittedBooking.serviceNames.join(', ')}
+                        </dd>
                       </div>
-
-                      <dl className="mt-4 space-y-3 text-sm">
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-[#776B5F]">Status</dt>
-                          <dd className="font-medium text-[#9A6A3E]">
-                            Čeka potvrdu salona
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-[#776B5F]">Datum</dt>
-                          <dd className="font-medium text-[#1F1D1B] text-right">
-                            {formatDateReadable(submittedBooking.date)}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-[#776B5F]">Satnica</dt>
-                          <dd className="font-medium text-[#1F1D1B]">
-                            {submittedBooking.time}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-[#776B5F]">Tretmani</dt>
-                          <dd className="font-medium text-[#1F1D1B] text-right">
-                            {submittedBooking.serviceNames.join(', ')}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-[#776B5F]">Trajanje / Cijena</dt>
-                          <dd className="font-medium text-[#1F1D1B]">
-                            {formatDuration(submittedBooking.totalDurationMinutes)} •{' '}
-                            {submittedBooking.totalPriceKm} KM
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-[#776B5F]">Klijent</dt>
-                          <dd className="font-medium text-[#1F1D1B] text-right">
-                            {submittedBooking.clientName} ({submittedBooking.phone})
-                          </dd>
-                        </div>
-                        {submittedBooking.email && (
-                          <div className="flex justify-between gap-3">
-                            <dt className="text-[#776B5F]">Email</dt>
-                            <dd className="font-medium text-[#B76E79] break-all text-right">
-                              {submittedBooking.email}
-                            </dd>
-                          </div>
-                        )}
-                        {submittedBooking.note && (
-                          <div className="rounded-xl bg-[#FAF7F2] p-3 text-xs text-[#5E544A]">
-                            <span className="font-semibold text-[#1F1D1B]">
-                              Napomena:{' '}
-                            </span>
-                            {submittedBooking.note}
-                          </div>
-                        )}
-                        {submittedBooking.inspirationImage && (
-                          <div className="flex items-center gap-3.5 rounded-xl border border-[#C59B76]/28 bg-[#FAF7F2] p-3">
-                            <img
-                              src={submittedBooking.inspirationImage}
-                              alt="Priložena slika željenog dizajna"
-                              className="h-16 w-16 shrink-0 rounded-lg object-cover border border-[#C59B76]/30"
-                            />
-                            <div>
-                              <p className="text-xs font-semibold text-[#1F1D1B]">
-                                Slika željenog dizajna
-                              </p>
-                              <p className="mt-0.5 text-[11px] text-[#75695D]">
-                                Priložena uz vaš zahtjev za termin.
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </dl>
-
-                      {/* Add to Google Calendar button */}
-                      {googleCalendarUrl && (
-                        <div className="mt-5 border-t border-[#C59B76]/18 pt-4">
-                          <a
-                            href={googleCalendarUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[#C59B76]/45 bg-[#FAF7F2] px-4 py-2.5 text-xs font-medium tracking-[0.05em] text-[#1F1D1B] transition-colors hover:bg-[#EFE6DD] hover:border-[#C59B76]"
-                          >
-                            <CalendarPlus className="h-4 w-4 text-[#9B724E]" />
-                            <span>Dodaj u Google Kalendar</span>
-                          </a>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[#776B5F]">Datum</dt>
+                        <dd className="font-medium text-[#1F1D1B] text-right">
+                          {formatDateReadable(submittedBooking.date)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[#776B5F]">Satnica</dt>
+                        <dd className="font-medium text-[#1F1D1B]">
+                          {submittedBooking.time}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[#776B5F]">Okvirno trajanje</dt>
+                        <dd className="font-medium text-[#1F1D1B]">
+                          {formatDuration(submittedBooking.totalDurationMinutes)}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-[#776B5F]">Cijena</dt>
+                        <dd className="font-semibold text-[#1F1D1B]">
+                          {submittedBooking.totalPriceKm} KM
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3 border-t border-[#C59B76]/15 pt-3">
+                        <dt className="text-[#776B5F]">Šifra zahtjeva</dt>
+                        <dd className="font-mono text-xs font-semibold text-[#8E6A49]">
+                          #{submittedBooking.referenceCode}
+                        </dd>
+                      </div>
+                      {submittedBooking.note && (
+                        <div className="rounded-xl bg-[#FAF7F2] p-3 text-xs text-[#5E544A]">
+                          <span className="font-semibold text-[#1F1D1B]">
+                            Napomena:{' '}
+                          </span>
+                          {submittedBooking.note}
                         </div>
                       )}
-                    </div>
-
-                    {/* Exclusively 2 1-Click Send Buttons: Instagram + WhatsApp */}
-                    <div className="lg:col-span-6 flex flex-col justify-between rounded-2xl border border-[#C59B76]/30 bg-[#EFE6DD]/65 p-5 sm:p-6">
-                      <div>
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#8E6A49]">
-                          Pošaljite zahtjev na potvrdu
-                        </p>
-
-                        <div className="mt-4 flex flex-col gap-2.5">
-                          {/* Button 1: Send to Instagram (copy + 600ms delay + open ig.me) */}
-                          <motion.button
-                            whileHover={{ scale: 1.015 }}
-                            whileTap={{ scale: 0.985 }}
-                            type="button"
-                            onClick={handleSendViaInstagram}
-                            className="w-full inline-flex items-center justify-center gap-2.5 rounded-full bg-[#1F1D1B] px-5 py-4 text-xs sm:text-[13px] font-medium tracking-[0.06em] text-[#FAF7F2] shadow-[0_14px_28px_rgba(31,29,27,0.18)] transition-colors hover:bg-[#312C28] cursor-pointer"
-                          >
-                            <Instagram className="h-4 w-4 text-[#DFC3A6]" />
-                            <span>Pošalji na Instagram</span>
-                          </motion.button>
-
-                          {/* Manual Copy Button for Instagram */}
-                          <motion.button
-                            whileHover={{ scale: 1.01 }}
-                            whileTap={{ scale: 0.985 }}
-                            type="button"
-                            onClick={handleManualCopyInstagram}
-                            className={`w-full inline-flex items-center justify-center gap-2 rounded-full border px-5 py-3 text-xs font-medium tracking-[0.05em] transition-all cursor-pointer ${
-                              manualCopied
-                                ? 'border-[#3F7A54]/50 bg-[#EBF4EE] text-[#285A3A]'
-                                : 'border-[#C59B76]/50 bg-[#FFFDF9] text-[#4E433A] hover:bg-[#FAF7F2] hover:border-[#C59B76]'
-                            }`}
-                          >
-                            {manualCopied ? (
-                              <>
-                                <Check className="h-4 w-4 text-[#3F7A54]" />
-                                <span>Kopirano ✓</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5 text-[#9B724E]" />
-                                <span>Kopiraj poruku za Instagram</span>
-                              </>
-                            )}
-                          </motion.button>
-
-                          {/* Button 2: WhatsApp */}
-                          <motion.a
-                            whileHover={{ scale: 1.015 }}
-                            whileTap={{ scale: 0.985 }}
-                            href={whatsappUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="w-full inline-flex items-center justify-center gap-2.5 rounded-full border border-[#C59B76]/55 bg-[#FAF7F2] px-5 py-4 text-xs sm:text-[13px] font-medium tracking-[0.06em] text-[#1F1D1B] shadow-xs transition-colors hover:bg-[#FFFDF9] hover:border-[#C59B76]"
-                          >
-                            <MessageCircle className="h-4 w-4 text-[#3F7A54]" />
-                            <span>Pošalji putem WhatsApp-a</span>
-                          </motion.a>
+                      {submittedBooking.inspirationImage && (
+                        <div className="flex items-center gap-3.5 rounded-xl border border-[#C59B76]/28 bg-[#FAF7F2] p-3">
+                          <img
+                            src={submittedBooking.inspirationImage}
+                            alt="Priložena slika željenog dizajna"
+                            className="h-16 w-16 shrink-0 rounded-lg object-cover border border-[#C59B76]/30"
+                          />
+                          <div>
+                            <p className="text-xs font-semibold text-[#1F1D1B]">
+                              Slika željenog dizajna
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-[#75695D]">
+                              Poslata u prilogu tvog zahtjeva.
+                            </p>
+                          </div>
                         </div>
+                      )}
+                    </dl>
 
-                        {/* Copy Feedback Banner */}
-                        <AnimatePresence>
-                          {copiedFeedback && (
-                            <motion.div
-                              initial={{ opacity: 0, y: 6 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, y: -6 }}
-                              role="status"
-                              className="mt-3 flex items-start gap-2 rounded-xl border border-[#3F7A54]/35 bg-[#F2F8F4] px-3.5 py-2.5 text-xs font-medium text-[#2A593B]"
-                            >
-                              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#3F7A54]" />
-                              <span className="leading-snug">{copiedFeedback}</span>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-
-                        {/* Explanatory Note for Instagram Paste Behavior */}
-                        <p className="mt-3.5 text-[11.5px] leading-relaxed text-[#6E6257]">
-                          Instagram ne podržava automatski unos teksta — klikom na
-                          dugme poruka se automatski kopira, samo je nalijepi u chat.
-                        </p>
-
-                        {submittedBooking.inspirationImage && (
-                          <p className="mt-1.5 text-[11px] leading-relaxed text-[#7D7064]">
-                            Ako si priložila sliku željenog dizajna, pošalji je
-                            direktno u chat nakon što se otvori Instagram ili
-                            WhatsApp.
-                          </p>
-                        )}
-
-                        {/* Formatted Message Preview */}
-                        <div className="mt-4 rounded-xl border border-[#C59B76]/22 bg-[#FAF7F2]/85 p-3.5">
-                          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#8A7D70] mb-1.5">
-                            Pregled pripremljene poruke
-                          </p>
-                          <pre className="whitespace-pre-wrap font-sans text-[11.5px] leading-relaxed text-[#544B42] max-h-36 overflow-y-auto">
-                            {formattedMessage}
-                          </pre>
-                        </div>
+                    {/* Primary CTA: Add to Google Calendar */}
+                    {googleCalendarUrl && (
+                      <div className="mt-6 border-t border-[#C59B76]/18 pt-5">
+                        <motion.a
+                          whileHover={{ scale: 1.015 }}
+                          whileTap={{ scale: 0.985 }}
+                          href={googleCalendarUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="w-full inline-flex items-center justify-center gap-2.5 rounded-full bg-[#1F1D1B] px-6 py-4 text-xs sm:text-[13px] font-medium tracking-[0.06em] text-[#FAF7F2] shadow-[0_14px_28px_rgba(31,29,27,0.16)] transition-colors hover:bg-[#312C28]"
+                        >
+                          <CalendarPlus className="h-4 w-4 text-[#DFC3A6]" />
+                          <span>Dodaj u svoj Google Kalendar</span>
+                        </motion.a>
                       </div>
+                    )}
+                  </div>
 
-                      <button
-                        type="button"
-                        onClick={handleResetFlow}
-                        className="mt-5 inline-flex items-center justify-center gap-2 rounded-full border border-[#1F1D1B]/20 px-4 py-2.5 text-xs font-medium text-[#5A5047] transition-colors hover:border-[#1F1D1B]/45 hover:text-[#1F1D1B] cursor-pointer"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>Pošalji novi zahtjev</span>
-                      </button>
-                    </div>
+                  {/* Secondary & Optional WhatsApp Button */}
+                  <div className="mt-5 flex flex-col items-center text-center">
+                    <motion.a
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full border border-[#C59B76]/50 bg-[#FFFDF9] px-6 py-3 text-xs font-medium tracking-[0.05em] text-[#3F3730] transition-colors hover:bg-[#EFE6DD]/70 hover:border-[#C59B76]"
+                    >
+                      <MessageCircle className="h-4 w-4 text-[#3F7A54]" />
+                      <span>Pošalji i na WhatsApp (opciono)</span>
+                    </motion.a>
+
+                    <p className="mt-2 text-[11px] text-[#7D7064]">
+                      Nije obavezno — tvoj zahtjev je već evidentiran.
+                    </p>
+
+                    <button
+                      type="button"
+                      onClick={handleResetFlow}
+                      className="mt-6 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-[#8E6A49] underline underline-offset-4 transition-colors hover:text-[#1F1D1B] cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Pošalji novi zahtjev</span>
+                    </button>
                   </div>
                 </motion.div>
               )}
